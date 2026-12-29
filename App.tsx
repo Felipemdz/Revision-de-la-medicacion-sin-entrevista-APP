@@ -1,10 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookmarkCheck,
+  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronUp,
   Clipboard,
+  ClipboardList,
   Copy,
   Download,
   Loader2,
@@ -13,10 +16,15 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
 import { detectPRMAndInteractions } from './services/geminiService';
-import { formatClinicalNote } from './services/formatUtils';
+import { FORMAT_LABELS, formatClinicalOutput } from './services/formatUtils';
+import { downloadClinicalPdf } from './services/pdfExport';
 import { copyTextToClipboard } from './services/clipboardUtils';
+import {
+  createSessionEntry,
+  loadSessionHistory,
+  saveSessionHistory,
+} from './services/sessionHistoryUtils';
 import {
   anonymizeClinicalText,
   detectSensitiveData,
@@ -26,11 +34,19 @@ import {
   composeEvolutionWithQuickData,
   EMPTY_QUICK_CLINICAL_DATA,
 } from './services/clinicalInputUtils';
-import { HallazgoClinico, PrioridadClinica, ProcessingState, QuickClinicalData } from './types';
+import {
+  ClinicalNoteFormat,
+  HallazgoClinico,
+  PrioridadClinica,
+  ProcessingState,
+  QuickClinicalData,
+  SessionReviewEntry,
+} from './types';
 import { UnifiedFindingsList } from './components/UnifiedFindingsList';
 import { QuickTextExport } from './components/QuickTextExport';
 import { PatientProfileSummary } from './components/PatientProfileSummary';
 import { QuickClinicalInputs } from './components/QuickClinicalInputs';
+import { SessionHistoryPanel } from './components/SessionHistoryPanel';
 
 const APS_SAMPLE_CASES = [
   {
@@ -89,6 +105,12 @@ const App: React.FC = () => {
     useState<QuickClinicalData>(EMPTY_QUICK_CLINICAL_DATA);
   const [analysisVersion, setAnalysisVersion] = useState(0);
   const [includeMissingData, setIncludeMissingData] = useState(false);
+  const [noteFormat, setNoteFormat] = useState<ClinicalNoteFormat>('sismaule');
+  const [sessionHistory, setSessionHistory] = useState<SessionReviewEntry[]>(() =>
+    loadSessionHistory()
+  );
+  const [showHistory, setShowHistory] = useState(false);
+  const [savedCurrentAnalysis, setSavedCurrentAnalysis] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
@@ -111,8 +133,14 @@ const App: React.FC = () => {
 
   const clinicalNoteText = useMemo(() => {
     const missing = includeMissingData ? state.result?.perfilPaciente?.datosFaltantes : undefined;
-    return formatClinicalNote(selectedFindings, missing);
-  }, [selectedFindings, includeMissingData, state.result]);
+    return formatClinicalOutput({
+      format: noteFormat,
+      selectedFindings,
+      resumenRapido: state.result?.resumenRapido,
+      perfilPaciente: state.result?.perfilPaciente,
+      missingDataToInclude: missing,
+    });
+  }, [noteFormat, selectedFindings, includeMissingData, state.result]);
 
   const handleAnonymize = () => {
     if (!medicalEvolution.trim()) return;
@@ -166,6 +194,7 @@ const App: React.FC = () => {
     setState({ isLoading: true, error: null, result: null });
     setSelectedIds(new Set());
     setIncludeMissingData(false);
+    setSavedCurrentAnalysis(false);
 
     try {
       const result = await detectPRMAndInteractions(composedEvolution, controller.signal);
@@ -225,12 +254,14 @@ const App: React.FC = () => {
     setState({ isLoading: false, error: null, result: null });
     setSelectedIds(new Set());
     setIncludeMissingData(false);
+    setSavedCurrentAnalysis(false);
     setShowPreview(false);
     textareaRef.current?.focus();
   };
 
   const handleUpdateFinding = (updated: HallazgoClinico) => {
     const priorityRank: Record<PrioridadClinica, number> = { Alta: 0, Moderada: 1, Baja: 2 };
+    setSavedCurrentAnalysis(false);
     setState((prev) => {
       if (!prev.result) return prev;
       const hallazgos = prev.result.hallazgos
@@ -252,6 +283,7 @@ const App: React.FC = () => {
       esManual: true,
     };
 
+    setSavedCurrentAnalysis(false);
     setState((prev) => {
       if (!prev.result) return prev;
       const hallazgos = [newFinding, ...prev.result.hallazgos].sort(
@@ -271,6 +303,7 @@ const App: React.FC = () => {
   };
 
   const handleDeleteFinding = (id: string) => {
+    setSavedCurrentAnalysis(false);
     setState((prev) => {
       if (!prev.result) return prev;
       return {
@@ -289,6 +322,7 @@ const App: React.FC = () => {
   };
 
   const handleToggleSelect = (id: string) => {
+    setSavedCurrentAnalysis(false);
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -302,11 +336,13 @@ const App: React.FC = () => {
 
   const handleSelectAll = () => {
     if (!state.result) return;
+    setSavedCurrentAnalysis(false);
     setSelectedIds(new Set(state.result.hallazgos.map((h) => h.id)));
   };
 
   const handleSelectHighModerate = () => {
     if (!state.result) return;
+    setSavedCurrentAnalysis(false);
     setSelectedIds(
       new Set(
         state.result.hallazgos
@@ -317,7 +353,36 @@ const App: React.FC = () => {
   };
 
   const handleSelectNone = () => {
+    setSavedCurrentAnalysis(false);
     setSelectedIds(new Set());
+  };
+
+  const handleSaveToSession = () => {
+    if (!state.result || savedCurrentAnalysis) return;
+    const entry = createSessionEntry({
+      result: state.result,
+      selectedFindings,
+      notaClinica: clinicalNoteText,
+    });
+    setSessionHistory((prev) => {
+      const next = [entry, ...prev].slice(0, 100);
+      saveSessionHistory(next);
+      return next;
+    });
+    setSavedCurrentAnalysis(true);
+  };
+
+  const handleDeleteHistoryEntry = (id: string) => {
+    setSessionHistory((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      saveSessionHistory(next);
+      return next;
+    });
+  };
+
+  const handleClearHistory = () => {
+    setSessionHistory([]);
+    saveSessionHistory([]);
   };
 
   const handleCopySelected = async () => {
@@ -340,37 +405,14 @@ const App: React.FC = () => {
 
   const handleDownloadPDF = () => {
     if (!state.result) return;
-    const doc = new jsPDF();
-    const pageWidth = doc.internal.pageSize.getWidth();
-    let y = 18;
-
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, pageWidth, 28, 'F');
-    doc.setFont('helvetica', 'bold').setFontSize(13).setTextColor(255, 255, 255);
-    doc.text('REVISIÓN DE MEDICACIÓN SIN ENTREVISTA (APS)', 15, 14);
-    doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(203, 213, 225);
-    doc.text(`Fecha: ${new Date().toLocaleString()}`, 15, 22);
-
-    y = 38;
-    const lines = doc.splitTextToSize(clinicalNoteText, pageWidth - 30);
-    doc.setFont('courier', 'normal').setFontSize(9.5).setTextColor(30, 41, 59);
-
-    lines.forEach((line: string) => {
-      if (y > 275) {
-        doc.addPage();
-        y = 20;
-      }
-      if (line === 'Revisión de Medicación') {
-        doc.setFont('courier', 'bold').setTextColor(15, 23, 42);
-        doc.text(line, 15, y);
-        doc.setFont('courier', 'normal').setTextColor(30, 41, 59);
-      } else {
-        doc.text(line, 15, y);
-      }
-      y += 5.5;
+    const missing = includeMissingData ? state.result.perfilPaciente?.datosFaltantes : undefined;
+    downloadClinicalPdf({
+      format: noteFormat,
+      resumenRapido: state.result.resumenRapido,
+      selectedFindings,
+      perfilPaciente: state.result.perfilPaciente,
+      missingDataToInclude: missing,
     });
-
-    doc.save(`Revision_Medicacion_${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
   const totalFindings = state.result?.hallazgos.length ?? 0;
@@ -406,7 +448,20 @@ const App: React.FC = () => {
             )}
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowHistory((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                showHistory
+                  ? 'bg-teal-50 text-teal-900 border-teal-300'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <ClipboardList size={14} className="text-teal-700" />
+              <span>Jornada ({sessionHistory.length})</span>
+            </button>
+
             {medicalEvolution ? (
               <button
                 type="button"
@@ -441,6 +496,15 @@ const App: React.FC = () => {
             Detecta PRM, ajuste renal, criterios Beers/STOPP e interacciones relevantes en una lista única de 1 línea por hallazgo lista para ficha clínica.
           </p>
         </div>
+
+        {showHistory && (
+          <SessionHistoryPanel
+            entries={sessionHistory}
+            onClose={() => setShowHistory(false)}
+            onDeleteEntry={handleDeleteHistoryEntry}
+            onClearAll={handleClearHistory}
+          />
+        )}
 
         {/* Input Section */}
         <section
@@ -656,78 +720,146 @@ const App: React.FC = () => {
         {state.result && !state.isLoading && (
           <div id="hallazgos" ref={resultRef} className="space-y-4">
             {/* Summary & Export Action Bar */}
-            <section className="bg-white rounded-xl px-5 py-4 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="font-display font-semibold text-slate-900 text-sm">
-                  {state.result.resumenRapido}
-                </p>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span className="font-mono tabular-nums">
-                    {totalFindings} {totalFindings === 1 ? 'hallazgo' : 'hallazgos'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-teal-800 font-medium">
-                    {selectedCount} {selectedCount === 1 ? 'seleccionado' : 'seleccionados'} para ficha
-                  </span>
+            <section className="bg-white rounded-xl px-5 py-4 border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-display font-semibold text-slate-900 text-sm">
+                    {state.result.resumenRapido}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono tabular-nums">
+                      {totalFindings} {totalFindings === 1 ? 'hallazgo' : 'hallazgos'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums text-teal-800 font-medium">
+                      {selectedCount} {selectedCount === 1 ? 'seleccionado' : 'seleccionados'} para ficha
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowPreview((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                      showPreview
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {showPreview ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    <span>Vista previa</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCopySelected}
+                    disabled={!canCopyNote}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 ${
+                      !canCopyNote
+                        ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                        : copiedAll
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-teal-700 hover:bg-teal-800 text-white'
+                    }`}
+                  >
+                    {copiedAll ? <Check size={14} /> : <Copy size={14} />}
+                    <span>
+                      {copiedAll
+                        ? 'Copiado a ficha'
+                        : totalFindings === 0
+                          ? 'Copiar nota sin hallazgos'
+                          : `Copiar seleccionados (${selectedCount})`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadPDF}
+                    disabled={!canCopyNote}
+                    title="Descargar informe clínico estructurado en PDF"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                      !canCopyNote
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Download size={14} />
+                    <span>PDF</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowPreview((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
-                    showPreview
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {showPreview ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  <span>Vista previa</span>
-                </button>
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-500 font-medium">Formato:</span>
+                  <div
+                    className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg border border-slate-200/80"
+                    role="radiogroup"
+                    aria-label="Formato de nota clínica"
+                  >
+                    {(
+                      [
+                        { id: 'sismaule', label: 'SISMAULE' },
+                        { id: 'soap', label: 'SOAP' },
+                        { id: 'interconsulta', label: 'Interconsulta' },
+                      ] as { id: ClinicalNoteFormat; label: string }[]
+                    ).map((opt) => {
+                      const active = noteFormat === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setNoteFormat(opt.id)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                            active
+                              ? 'bg-white text-teal-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <button
                   type="button"
-                  onClick={handleCopySelected}
-                  disabled={!canCopyNote}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 ${
-                    !canCopyNote
-                      ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                      : copiedAll
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-teal-700 hover:bg-teal-800 text-white'
+                  onClick={handleSaveToSession}
+                  disabled={!canCopyNote || savedCurrentAnalysis}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                    savedCurrentAnalysis
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 cursor-default'
+                      : !canCopyNote
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-teal-600 hover:text-teal-800'
                   }`}
                 >
-                  {copiedAll ? <Check size={14} /> : <Copy size={14} />}
-                  <span>
-                    {copiedAll
-                      ? 'Copiado a ficha'
-                      : totalFindings === 0
-                        ? 'Copiar nota sin hallazgos'
-                        : `Copiar seleccionados (${selectedCount})`}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadPDF}
-                  disabled={!canCopyNote}
-                  title="Descargar selección en PDF"
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
-                    !canCopyNote
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <Download size={14} />
-                  <span>PDF</span>
+                  {savedCurrentAnalysis ? (
+                    <>
+                      <BookmarkCheck size={14} className="text-emerald-600" />
+                      <span>Registrado en jornada</span>
+                    </>
+                  ) : (
+                    <>
+                      <BookmarkPlus size={14} className="text-teal-700" />
+                      <span>Registrar en jornada</span>
+                    </>
+                  )}
                 </button>
               </div>
             </section>
 
             {/* Live Collapsible Clinical Note Preview */}
             {showPreview && (
-              <QuickTextExport text={clinicalNoteText} selectedCount={selectedCount} />
+              <QuickTextExport
+                text={clinicalNoteText}
+                selectedCount={selectedCount}
+                formatLabel={FORMAT_LABELS[noteFormat]}
+              />
             )}
 
             {/* Extracted Patient Profile & Deterministic Checks */}

@@ -5,9 +5,14 @@ import { copyTextToClipboard } from '../services/clipboardUtils';
 interface QuickTextExportProps {
   text: string;
   selectedCount: number;
+  formatLabel?: string;
 }
 
-export const QuickTextExport: React.FC<QuickTextExportProps> = ({ text, selectedCount }) => {
+export const QuickTextExport: React.FC<QuickTextExportProps> = ({
+  text,
+  selectedCount,
+  formatLabel,
+}) => {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -20,8 +25,18 @@ export const QuickTextExport: React.FC<QuickTextExportProps> = ({ text, selected
   return (
     <section className="bg-slate-900 text-slate-100 rounded-xl border border-slate-800 overflow-hidden">
       <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2 text-xs text-slate-300">
-          <span className="font-display font-semibold text-white">Vista previa para ficha clínica</span>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+          <span className="font-display font-semibold text-white">
+            Vista previa para ficha clínica
+          </span>
+          {formatLabel && (
+            <>
+              <span aria-hidden="true" className="text-slate-600">
+                ·
+              </span>
+              <span className="font-medium text-teal-300">{formatLabel}</span>
+            </>
+          )}
           <span aria-hidden="true" className="text-slate-600">
             ·
           </span>
