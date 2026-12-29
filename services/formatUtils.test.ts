@@ -69,4 +69,32 @@ describe('formatUtils', () => {
       'Revisión de Medicación\n- Glibenclamida / Beers-STOPP: Alto riesgo de hipoglicemia en paciente 82 años. Se sugiere suspender y cambiar por alternativa segura.'
     );
   });
+
+  it('appends suggested missing controls only when requested', () => {
+    const note = formatClinicalNote(
+      [
+        {
+          id: 'hal-1',
+          farmacos: 'Metformina',
+          origen: 'PRM',
+          categoria: 'Ajuste renal',
+          prioridad: 'Alta',
+          problema: 'Falta función renal reciente',
+          sugerencia: 'controlar creatinina/VFG',
+        },
+      ],
+      ['Función renal (creatinina/VFG)', 'Potasio sérico (K+).']
+    );
+
+    expect(note).toBe(
+      [
+        'Revisión de Medicación',
+        '- Metformina / Ajuste renal: Falta función renal reciente. Se sugiere controlar creatinina/VFG.',
+        '',
+        'Antecedentes sugeridos a controlar:',
+        '- Función renal (creatinina/VFG).',
+        '- Potasio sérico (K+).',
+      ].join('\n')
+    );
+  });
 });

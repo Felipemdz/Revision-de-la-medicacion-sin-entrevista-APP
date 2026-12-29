@@ -1,6 +1,7 @@
 import {
   HallazgoClinico,
   OrigenHallazgo,
+  PerfilPacienteExtraido,
   PrioridadClinica,
   RevisionMedicacionResult,
 } from '../types';
@@ -10,6 +11,22 @@ const PRIORITY_RANK: Record<PrioridadClinica, number> = {
   Moderada: 1,
   Baja: 2,
 };
+
+function isValidPerfilPaciente(value: unknown): value is PerfilPacienteExtraido {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    Array.isArray(v.diagnosticos) &&
+    Array.isArray(v.medicamentos) &&
+    typeof v.totalMedicamentos === 'number' &&
+    typeof v.parametros === 'object' &&
+    v.parametros !== null &&
+    typeof v.cargaAnticolinergica === 'object' &&
+    v.cargaAnticolinergica !== null &&
+    Array.isArray(v.datosFaltantes) &&
+    Array.isArray(v.reglasDeterministicasActivadas)
+  );
+}
 
 export async function detectPRMAndInteractions(
   medicalEvolution: string,
@@ -73,5 +90,6 @@ export async function detectPRMAndInteractions(
         ? 'Sin hallazgos farmacoterapéuticos relevantes en los antecedentes revisados.'
         : `Se identificaron ${hallazgos.length} hallazgo${hallazgos.length === 1 ? '' : 's'} clínico${hallazgos.length === 1 ? '' : 's'} priorizados.`),
     hallazgos,
+    perfilPaciente: isValidPerfilPaciente(data.perfilPaciente) ? data.perfilPaciente : undefined,
   };
 }

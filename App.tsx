@@ -25,6 +25,7 @@ import {
 import { ProcessingState } from './types';
 import { UnifiedFindingsList } from './components/UnifiedFindingsList';
 import { QuickTextExport } from './components/QuickTextExport';
+import { PatientProfileSummary } from './components/PatientProfileSummary';
 
 const APS_SAMPLE_CASES = [
   {
@@ -79,6 +80,7 @@ const App: React.FC = () => {
     result: null,
   });
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [includeMissingData, setIncludeMissingData] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
@@ -100,8 +102,9 @@ const App: React.FC = () => {
   }, [state.result, selectedIds]);
 
   const clinicalNoteText = useMemo(() => {
-    return formatClinicalNote(selectedFindings);
-  }, [selectedFindings]);
+    const missing = includeMissingData ? state.result?.perfilPaciente?.datosFaltantes : undefined;
+    return formatClinicalNote(selectedFindings, missing);
+  }, [selectedFindings, includeMissingData, state.result]);
 
   const handleAnonymize = () => {
     if (!medicalEvolution.trim()) return;
@@ -153,6 +156,7 @@ const App: React.FC = () => {
     setInputNotice(null);
     setState({ isLoading: true, error: null, result: null });
     setSelectedIds(new Set());
+    setIncludeMissingData(false);
 
     try {
       const result = await detectPRMAndInteractions(medicalEvolution, controller.signal);
@@ -209,6 +213,7 @@ const App: React.FC = () => {
     setAnonymizedNotice(null);
     setState({ isLoading: false, error: null, result: null });
     setSelectedIds(new Set());
+    setIncludeMissingData(false);
     setShowPreview(false);
     textareaRef.current?.focus();
   };
@@ -648,6 +653,15 @@ const App: React.FC = () => {
             {/* Live Collapsible Clinical Note Preview */}
             {showPreview && (
               <QuickTextExport text={clinicalNoteText} selectedCount={selectedCount} />
+            )}
+
+            {/* Extracted Patient Profile & Deterministic Checks */}
+            {state.result.perfilPaciente && (
+              <PatientProfileSummary
+                perfil={state.result.perfilPaciente}
+                includeMissingData={includeMissingData}
+                onToggleIncludeMissingData={() => setIncludeMissingData((prev) => !prev)}
+              />
             )}
 
             {/* Unified Selectable Findings List */}

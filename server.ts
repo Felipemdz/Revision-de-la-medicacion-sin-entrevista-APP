@@ -3,6 +3,13 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  AlertaDeterministica,
+  analyzeClinicalTextDeterministic,
+  buildDeterministicPromptContext,
+  normalizeForMatch,
+} from './services/clinicalRules';
+import { HallazgoClinico, OrigenHallazgo, PerfilPacienteExtraido, PrioridadClinica } from './types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +80,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
-function sanitizeFindings(rawHallazgos: unknown) {
+function sanitizeFindings(rawHallazgos: unknown): HallazgoClinico[] {
   if (!Array.isArray(rawHallazgos)) return [];
 
   return rawHallazgos
@@ -82,7 +89,7 @@ function sanitizeFindings(rawHallazgos: unknown) {
       const farmacos = typeof item.farmacos === 'string' ? item.farmacos.trim() : '';
       const problema = typeof item.problema === 'string' ? item.problema.trim() : '';
       const sugerencia = typeof item.sugerencia === 'string' ? item.sugerencia.trim() : '';
-      const origen = item.origen === 'Interacción' ? 'Interacción' : 'PRM';
+      const origen: OrigenHallazgo = item.origen === 'Interacción' ? 'Interacción' : 'PRM';
       const rawCategoria = typeof item.categoria === 'string' ? item.categoria.trim() : '';
       const categoria = ALLOWED_CATEGORIES.has(rawCategoria)
         ? rawCategoria
@@ -90,7 +97,9 @@ function sanitizeFindings(rawHallazgos: unknown) {
           ? 'Interacción'
           : 'Seguridad';
       const rawPrioridad = typeof item.prioridad === 'string' ? item.prioridad.trim() : '';
-      const prioridad = ALLOWED_PRIORITIES.has(rawPrioridad) ? rawPrioridad : 'Moderada';
+      const prioridad: PrioridadClinica = ALLOWED_PRIORITIES.has(rawPrioridad)
+        ? (rawPrioridad as PrioridadClinica)
+        : 'Moderada';
 
       return { farmacos, origen, categoria, prioridad, problema, sugerencia };
     })
@@ -104,6 +113,104 @@ function sanitizeFindings(rawHallazgos: unknown) {
       prioridad: item.prioridad,
       problema: item.problema,
       sugerencia: item.sugerencia,
+    }));
+}
+
+function sanitizeStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean) continue;
+    const key = normalizeForMatch(clean);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
+function sanitizeDetectedMeds(raw: unknown): { nombre: string; dosis: string }[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      nombre: typeof item.nombre === 'string' ? item.nombre.trim() : '',
+      dosis: typeof item.dosis === 'string' ? item.dosis.trim() : '',
+    }))
+    .filter((item) => item.nombre.length > 0);
+}
+
+function isAlertAlreadyCovered(
+  alerta: AlertaDeterministica,
+  findings: HallazgoClinico[]
+): boolean {
+  const haystackList = findings.map((f) =>
+    normalizeForMatch(`${f.farmacos} ${f.categoria} ${f.problema}`)
+  );
+
+  if (alerta.code === 'TRIPLE_WHAMMY') {
+    const nsaidKw = alerta.keywords[2];
+    return haystackList.some(
+      (txt) =>
+        txt.includes('triple whammy') ||
+        (txt.includes(nsaidKw) && (txt.includes('renal') || txt.includes('lesion') || txt.includes('ira')))
+    );
+  }
+
+  if (
+    alerta.code === 'DUPLICIDAD_SRAA' ||
+    alerta.code === 'DUPLICIDAD_ARA2' ||
+    alerta.code === 'DUPLICIDAD_IECA' ||
+    alerta.code === 'DUPLICIDAD_AINE'
+  ) {
+    const [kw1, kw2] = alerta.keywords;
+    return haystackList.some((txt) => kw1 && kw2 && txt.includes(kw1) && txt.includes(kw2));
+  }
+
+  if (alerta.code === 'QTC_ADITIVO') {
+    const [kw1, kw2] = alerta.keywords;
+    return haystackList.some(
+      (txt) => (kw1 && kw2 && txt.includes(kw1) && txt.includes(kw2)) || txt.includes('qtc')
+    );
+  }
+
+  if (alerta.code === 'CARGA_ANTICOLINERGICA_ALTA') {
+    return haystackList.some((txt) => txt.includes('anticolinerg') || txt.includes('acb'));
+  }
+
+  const primaryKw = alerta.keywords[0];
+  return primaryKw ? haystackList.some((txt) => txt.includes(primaryKw)) : false;
+}
+
+function mergeHighPriorityDeterministicAlerts(
+  hallazgos: HallazgoClinico[],
+  alertas: AlertaDeterministica[]
+): HallazgoClinico[] {
+  const merged = [...hallazgos];
+
+  for (const alerta of alertas) {
+    if (alerta.prioridad !== 'Alta') continue;
+    if (isAlertAlreadyCovered(alerta, merged)) continue;
+
+    merged.push({
+      id: `hal-det-${alerta.code.toLowerCase()}`,
+      farmacos: alerta.farmacos,
+      origen: alerta.origen,
+      categoria: alerta.categoria,
+      prioridad: alerta.prioridad,
+      problema: alerta.problema,
+      sugerencia: alerta.sugerencia,
+    });
+  }
+
+  return merged
+    .sort((a, b) => (PRIORITY_RANK[a.prioridad] ?? 1) - (PRIORITY_RANK[b.prioridad] ?? 1))
+    .map((item, idx) => ({
+      ...item,
+      id: `hal-${idx + 1}`,
     }));
 }
 
@@ -134,16 +241,28 @@ app.post('/api/detect-prm', async (req, res) => {
       });
     }
 
-    const prompt = `Realiza una REVISIÓN DE LA MEDICACIÓN SIN ENTREVISTA orientada a Atención Primaria de Salud (APS) y pacientes crónicos polimedicados a partir de la siguiente evolución médica / receta.
+    const trimmedEvolution = medicalEvolution.trim();
+    const preAnalysis = analyzeClinicalTextDeterministic(trimmedEvolution);
+    const deterministicContext = buildDeterministicPromptContext(preAnalysis);
+
+    const prompt = `Realiza una REVISIÓN DE LA MEDICACIÓN SIN ENTREVISTA orientada a Atención Primaria de Salud (APS / SISMAULE) y pacientes crónicos polimedicados a partir de la siguiente evolución médica / receta.
+
+PRE-ANÁLISIS DETERMINÍSTICO VERIFICADO (cálculos exactos auditados — NO recalcules mal estos valores):
+${deterministicContext}
 
 ALCANCE CLÍNICO ESTRICTO (SOLO LO DOCUMENTADO EN FICHA):
 - Evalúa exclusivamente criterios objetivos presentes en la evolución, laboratorios, edad, diagnósticos y fármacos indicados.
 - NO asumas ni especules sobre adherencia, automedicación no descrita, horarios no documentados ni síntomas que no aparezcan en el texto.
-- Evalúa sistemáticamente:
-  1. Ajuste renal (VFG/creatinina/ERC: p.ej. metformina, glibenclamida, AINEs, digoxina, gabapentinoides, DOACs, ahorradores de potasio).
-  2. Criterios Beers / STOPP-START en adulto mayor (p.ej. sulfonilureas de vida media larga como glibenclamida, benzodiacepinas, anticolinérgicos, AINEs crónicos, IBP >8 semanas sin indicación clara, riesgo de caídas o hipoglicemia, cascadas terapéuticas).
-  3. Otros PRM objetivos: Duplicidad terapéutica, Dosis inadecuada, Seguridad/Contraindicación, Necesidad (sin indicación o falta terapia esencial), Efectividad.
-  4. Interacciones farmacológicas clínicamente relevantes (moderadas o graves con acción clínica concreta). Omite interacciones triviales o teóricas sin manejo práctico.
+- Usa los valores calculados arriba (VFG CKD-EPI 2021, estadio ERC, CrCl, ACB) como referencia exacta.
+- Incorpora las alertas determinísticas relevantes en "hallazgos" (sin repetirlas) y complementa con:
+  1. Ajuste renal (VFG/creatinina/ERC).
+  2. Criterios Beers / STOPP-START en adulto mayor (sulfonilureas de vida media larga, benzodiacepinas, anticolinérgicos, AINEs crónicos, IBP prolongado sin indicación clara, caídas/hipoglicemia, cascadas terapéuticas, omisiones terapéuticas START relevantes).
+  3. Otros PRM objetivos: Duplicidad terapéutica, Dosis inadecuada, Seguridad/Contraindicación, Necesidad, Efectividad frente a metas (HbA1c, PA, INR).
+  4. Interacciones farmacológicas clínicamente relevantes (moderadas o graves con acción clínica concreta).
+
+EXTRACCIÓN DEL PERFIL FARMACOTERAPÉUTICO:
+- Completa "diagnosticos" con los diagnósticos/comorbilidades explícitamente mencionados (frases cortas).
+- Completa "medicamentosDetectados" con TODOS los fármacos indicados en la evolución/receta ("nombre" = principio activo limpio, "dosis" = dosis/frecuencia si consta, o "" si no figura).
 
 REGLA ANTI-DUPLICACIÓN (CRÍTICA):
 - Entrega UNA ÚNICA lista unificada llamada "hallazgos" ordenada de mayor a menor prioridad clínica (Alta -> Moderada -> Baja).
@@ -155,7 +274,7 @@ REGLAS DE BREVEDAD ULTRA-RESUMIDA (1 LÍNEA POR HALLAZGO):
 - Sin asteriscos, sin comillas, sin texto de relleno.
 
 EVOLUCIÓN MÉDICA / NOTA CLÍNICA:
-${medicalEvolution.trim()}
+${trimmedEvolution}
 `;
 
     const config = {
@@ -168,6 +287,23 @@ ${medicalEvolution.trim()}
           resumenRapido: {
             type: Type.STRING,
             description: 'Síntesis en 1 frase breve con foco clínico de los hallazgos encontrados.',
+          },
+          diagnosticos: {
+            type: Type.ARRAY,
+            description: 'Diagnósticos y comorbilidades explícitamente documentados en la nota.',
+            items: { type: Type.STRING },
+          },
+          medicamentosDetectados: {
+            type: Type.ARRAY,
+            description: 'Lista completa de fármacos vigentes mencionados en la evolución/receta.',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                nombre: { type: Type.STRING },
+                dosis: { type: Type.STRING },
+              },
+              required: ['nombre', 'dosis'],
+            },
           },
           hallazgos: {
             type: Type.ARRAY,
@@ -257,12 +393,32 @@ ${medicalEvolution.trim()}
       });
     }
 
-    const hallazgos = sanitizeFindings(parsed.hallazgos);
+    const parsedMeds = sanitizeDetectedMeds(parsed.medicamentosDetectados);
+    const diagnosticos = sanitizeStringList(parsed.diagnosticos);
+
+    // Recalcular con la lista completa de fármacos si Gemini extrajo medicamentos válidos
+    const finalAnalysis =
+      parsedMeds.length > 0
+        ? analyzeClinicalTextDeterministic(trimmedEvolution, parsedMeds)
+        : preAnalysis;
+
+    const geminiHallazgos = sanitizeFindings(parsed.hallazgos);
+    const hallazgos = mergeHighPriorityDeterministicAlerts(
+      geminiHallazgos,
+      finalAnalysis.alertasDeterministicas
+    );
+
+    const perfilPaciente: PerfilPacienteExtraido = {
+      diagnosticos,
+      ...finalAnalysis.perfilBase,
+    };
+
     const resumenRapido = typeof parsed.resumenRapido === 'string' ? parsed.resumenRapido.trim() : '';
 
     return res.json({
       resumenRapido,
       hallazgos,
+      perfilPaciente,
     });
   } catch (error: any) {
     console.error('Error in detect-prm:', error?.message || error);
