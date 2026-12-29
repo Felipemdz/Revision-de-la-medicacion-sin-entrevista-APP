@@ -22,10 +22,15 @@ import {
   detectSensitiveData,
   formatSensitiveSummary,
 } from './services/privacyUtils';
-import { ProcessingState } from './types';
+import {
+  composeEvolutionWithQuickData,
+  EMPTY_QUICK_CLINICAL_DATA,
+} from './services/clinicalInputUtils';
+import { HallazgoClinico, PrioridadClinica, ProcessingState, QuickClinicalData } from './types';
 import { UnifiedFindingsList } from './components/UnifiedFindingsList';
 import { QuickTextExport } from './components/QuickTextExport';
 import { PatientProfileSummary } from './components/PatientProfileSummary';
+import { QuickClinicalInputs } from './components/QuickClinicalInputs';
 
 const APS_SAMPLE_CASES = [
   {
@@ -80,6 +85,9 @@ const App: React.FC = () => {
     result: null,
   });
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [quickClinicalData, setQuickClinicalData] =
+    useState<QuickClinicalData>(EMPTY_QUICK_CLINICAL_DATA);
+  const [analysisVersion, setAnalysisVersion] = useState(0);
   const [includeMissingData, setIncludeMissingData] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
@@ -143,8 +151,9 @@ const App: React.FC = () => {
   };
 
   const handleProcess = async () => {
-    if (!medicalEvolution.trim()) {
-      setInputNotice('Pega la evolución médica o receta para iniciar la revisión.');
+    const composedEvolution = composeEvolutionWithQuickData(medicalEvolution, quickClinicalData);
+    if (!composedEvolution.trim()) {
+      setInputNotice('Pega la evolución médica o ingresa datos clínicos rápidos para iniciar la revisión.');
       textareaRef.current?.focus();
       return;
     }
@@ -159,7 +168,7 @@ const App: React.FC = () => {
     setIncludeMissingData(false);
 
     try {
-      const result = await detectPRMAndInteractions(medicalEvolution, controller.signal);
+      const result = await detectPRMAndInteractions(composedEvolution, controller.signal);
       if (abortControllerRef.current !== controller) return;
       // Preseleccionar automáticamente hallazgos de prioridad Alta y Moderada
       const initialSelected = new Set(
@@ -168,6 +177,7 @@ const App: React.FC = () => {
           .map((h) => h.id)
       );
       setSelectedIds(initialSelected);
+      setAnalysisVersion((v) => v + 1);
       setState({ isLoading: false, error: null, result });
       setTimeout(() => {
         resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -208,6 +218,7 @@ const App: React.FC = () => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setMedicalEvolution('');
+    setQuickClinicalData(EMPTY_QUICK_CLINICAL_DATA);
     setInputNotice(null);
     setPreviousTextBeforeAnonymize(null);
     setAnonymizedNotice(null);
@@ -216,6 +227,65 @@ const App: React.FC = () => {
     setIncludeMissingData(false);
     setShowPreview(false);
     textareaRef.current?.focus();
+  };
+
+  const handleUpdateFinding = (updated: HallazgoClinico) => {
+    const priorityRank: Record<PrioridadClinica, number> = { Alta: 0, Moderada: 1, Baja: 2 };
+    setState((prev) => {
+      if (!prev.result) return prev;
+      const hallazgos = prev.result.hallazgos
+        .map((h) => (h.id === updated.id ? updated : h))
+        .sort((a, b) => priorityRank[a.prioridad] - priorityRank[b.prioridad]);
+      return {
+        ...prev,
+        result: { ...prev.result, hallazgos },
+      };
+    });
+  };
+
+  const handleAddManualFinding = (draft: Omit<HallazgoClinico, 'id'>) => {
+    const priorityRank: Record<PrioridadClinica, number> = { Alta: 0, Moderada: 1, Baja: 2 };
+    const newId = `manual-${Date.now()}`;
+    const newFinding: HallazgoClinico = {
+      ...draft,
+      id: newId,
+      esManual: true,
+    };
+
+    setState((prev) => {
+      if (!prev.result) return prev;
+      const hallazgos = [newFinding, ...prev.result.hallazgos].sort(
+        (a, b) => priorityRank[a.prioridad] - priorityRank[b.prioridad]
+      );
+      return {
+        ...prev,
+        result: { ...prev.result, hallazgos },
+      };
+    });
+
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(newId);
+      return next;
+    });
+  };
+
+  const handleDeleteFinding = (id: string) => {
+    setState((prev) => {
+      if (!prev.result) return prev;
+      return {
+        ...prev,
+        result: {
+          ...prev.result,
+          hallazgos: prev.result.hallazgos.filter((h) => h.id !== id),
+        },
+      };
+    });
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   };
 
   const handleToggleSelect = (id: string) => {
@@ -481,6 +551,11 @@ const App: React.FC = () => {
               </p>
             )}
 
+            <QuickClinicalInputs
+              value={quickClinicalData}
+              onChange={setQuickClinicalData}
+            />
+
             {/* Sample APS Cases & Primary Action */}
             <div className="mt-4 pt-4 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -667,11 +742,15 @@ const App: React.FC = () => {
             {/* Unified Selectable Findings List */}
             <UnifiedFindingsList
               hallazgos={state.result.hallazgos}
+              analysisVersion={analysisVersion}
               selectedIds={selectedIds}
               onToggleSelect={handleToggleSelect}
               onSelectAll={handleSelectAll}
               onSelectHighModerate={handleSelectHighModerate}
               onSelectNone={handleSelectNone}
+              onUpdateFinding={handleUpdateFinding}
+              onAddManualFinding={handleAddManualFinding}
+              onDeleteFinding={handleDeleteFinding}
             />
           </div>
         )}

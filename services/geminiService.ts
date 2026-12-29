@@ -1,4 +1,5 @@
 import {
+  ClasificacionPRM,
   HallazgoClinico,
   OrigenHallazgo,
   PerfilPacienteExtraido,
@@ -11,6 +12,8 @@ const PRIORITY_RANK: Record<PrioridadClinica, number> = {
   Moderada: 1,
   Baja: 2,
 };
+
+const VALID_PRM_CLASSES = new Set<ClasificacionPRM>(['Necesidad', 'Efectividad', 'Seguridad']);
 
 function isValidPerfilPaciente(value: unknown): value is PerfilPacienteExtraido {
   if (!value || typeof value !== 'object') return false;
@@ -71,6 +74,12 @@ export async function detectPRMAndInteractions(
       }
       usedIds.add(id);
 
+      const clasificacionPRM: ClasificacionPRM | undefined =
+        typeof item.clasificacionPRM === 'string' &&
+        VALID_PRM_CLASSES.has(item.clasificacionPRM as ClasificacionPRM)
+          ? (item.clasificacionPRM as ClasificacionPRM)
+          : undefined;
+
       return {
         id,
         farmacos: item.farmacos || 'No especificado',
@@ -79,6 +88,16 @@ export async function detectPRMAndInteractions(
         prioridad,
         problema: item.problema || '',
         sugerencia: item.sugerencia || '',
+        ...(clasificacionPRM ? { clasificacionPRM } : {}),
+        ...(typeof item.criterioClinico === 'string' && item.criterioClinico.trim()
+          ? { criterioClinico: item.criterioClinico.trim() }
+          : {}),
+        ...(typeof item.fundamento === 'string' && item.fundamento.trim()
+          ? { fundamento: item.fundamento.trim() }
+          : {}),
+        ...(typeof item.monitoreo === 'string' && item.monitoreo.trim()
+          ? { monitoreo: item.monitoreo.trim() }
+          : {}),
       };
     })
     .sort((a: HallazgoClinico, b: HallazgoClinico) => PRIORITY_RANK[a.prioridad] - PRIORITY_RANK[b.prioridad]);
