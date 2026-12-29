@@ -12,7 +12,8 @@ const PRIORITY_RANK: Record<PrioridadClinica, number> = {
 };
 
 export async function detectPRMAndInteractions(
-  medicalEvolution: string
+  medicalEvolution: string,
+  signal?: AbortSignal
 ): Promise<RevisionMedicacionResult> {
   const response = await fetch('/api/detect-prm', {
     method: 'POST',
@@ -20,6 +21,7 @@ export async function detectPRMAndInteractions(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ medicalEvolution }),
+    signal,
   });
 
   if (!response.ok) {
@@ -32,6 +34,7 @@ export async function detectPRMAndInteractions(
   const data = await response.json();
 
   const rawHallazgos = Array.isArray(data.hallazgos) ? data.hallazgos : [];
+  const usedIds = new Set<string>();
 
   const hallazgos: HallazgoClinico[] = rawHallazgos
     .map((item: any, idx: number): HallazgoClinico => {
@@ -40,8 +43,19 @@ export async function detectPRMAndInteractions(
         : 'Moderada';
       const origen: OrigenHallazgo = item.origen === 'Interacción' ? 'Interacción' : 'PRM';
 
+      let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `hal-${idx + 1}`;
+      if (usedIds.has(id)) {
+        id = `hal-${idx + 1}`;
+        let suffix = 2;
+        while (usedIds.has(id)) {
+          id = `hal-${idx + 1}-${suffix}`;
+          suffix += 1;
+        }
+      }
+      usedIds.add(id);
+
       return {
-        id: item.id || `hal-${idx + 1}`,
+        id,
         farmacos: item.farmacos || 'No especificado',
         origen,
         categoria: item.categoria || (origen === 'Interacción' ? 'Interacción' : 'Seguridad'),

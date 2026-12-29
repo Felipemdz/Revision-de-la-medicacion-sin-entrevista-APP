@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, CheckCircle2 } from 'lucide-react';
 import { HallazgoClinico, PrioridadClinica } from '../types';
 import {
@@ -6,6 +6,7 @@ import {
   normalizeCategoryLabel,
   normalizeDrugLabel,
 } from '../services/formatUtils';
+import { copyTextToClipboard } from '../services/clipboardUtils';
 
 export type FindingFilter = 'ALL' | 'Alta' | 'Moderada' | 'RenalBeers' | 'Interaccion';
 
@@ -45,6 +46,10 @@ export const UnifiedFindingsList: React.FC<UnifiedFindingsListProps> = ({
   const [filter, setFilter] = useState<FindingFilter>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setFilter('ALL');
+  }, [hallazgos]);
+
   const counts = {
     ALL: hallazgos.length,
     Alta: hallazgos.filter((h) => h.prioridad === 'Alta').length,
@@ -62,9 +67,10 @@ export const UnifiedFindingsList: React.FC<UnifiedFindingsListProps> = ({
     return true;
   });
 
-  const handleCopySingle = (h: HallazgoClinico) => {
+  const handleCopySingle = async (h: HallazgoClinico) => {
     const line = formatSingleFinding(h);
-    navigator.clipboard.writeText(line);
+    const ok = await copyTextToClipboard(line);
+    if (!ok) return;
     setCopiedId(h.id);
     setTimeout(() => setCopiedId(null), 1800);
   };
@@ -203,7 +209,10 @@ export const UnifiedFindingsList: React.FC<UnifiedFindingsListProps> = ({
 
                   {/* Finding Content */}
                   <div
-                    onClick={() => onToggleSelect(item.id)}
+                    onClick={() => {
+                      if (window.getSelection()?.toString().trim()) return;
+                      onToggleSelect(item.id);
+                    }}
                     className={`flex-1 min-w-0 cursor-pointer select-text transition-opacity duration-150 ${
                       isSelected ? 'opacity-100' : 'opacity-55'
                     }`}

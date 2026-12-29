@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -9,12 +10,12 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
 
-// Initialize GoogleGenAI server-side with User-Agent header
+// Initialize GoogleGenAI server-side with User-Agent header (AI Studio compatible)
 const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY || '';
 const ai = new GoogleGenAI({
-  apiKey: apiKey,
+  apiKey,
   httpOptions: {
     headers: {
       'User-Agent': 'aistudio-build',
@@ -22,14 +23,115 @@ const ai = new GoogleGenAI({
   },
 });
 
-const PRIMARY_MODEL = 'gemini-3.8-flash';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
+const TERTIARY_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const MODEL_CANDIDATES = Array.from(
+  new Set([PRIMARY_MODEL, FALLBACK_MODEL, TERTIARY_FALLBACK_MODEL].map((m) => m.trim()).filter(Boolean))
+);
+
+const MAX_EVOLUTION_LENGTH = 30000;
+const REQUEST_TIMEOUT_MS = 45000;
+
+const ALLOWED_PRIORITIES = new Set(['Alta', 'Moderada', 'Baja']);
+const ALLOWED_CATEGORIES = new Set([
+  'Ajuste renal',
+  'Beers/STOPP',
+  'Interacción',
+  'Seguridad',
+  'Duplicidad',
+  'Dosis',
+  'Necesidad',
+  'Efectividad',
+]);
+const PRIORITY_RANK: Record<string, number> = {
+  Alta: 0,
+  Moderada: 1,
+  Baja: 2,
+};
+
+function extractJsonText(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fencedMatch ? fencedMatch[1].trim() : trimmed;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Tiempo de espera agotado al consultar el servicio clínico de IA.'));
+    }, timeoutMs);
+    promise
+      .then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+function sanitizeFindings(rawHallazgos: unknown) {
+  if (!Array.isArray(rawHallazgos)) return [];
+
+  return rawHallazgos
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => {
+      const farmacos = typeof item.farmacos === 'string' ? item.farmacos.trim() : '';
+      const problema = typeof item.problema === 'string' ? item.problema.trim() : '';
+      const sugerencia = typeof item.sugerencia === 'string' ? item.sugerencia.trim() : '';
+      const origen = item.origen === 'Interacción' ? 'Interacción' : 'PRM';
+      const rawCategoria = typeof item.categoria === 'string' ? item.categoria.trim() : '';
+      const categoria = ALLOWED_CATEGORIES.has(rawCategoria)
+        ? rawCategoria
+        : origen === 'Interacción'
+          ? 'Interacción'
+          : 'Seguridad';
+      const rawPrioridad = typeof item.prioridad === 'string' ? item.prioridad.trim() : '';
+      const prioridad = ALLOWED_PRIORITIES.has(rawPrioridad) ? rawPrioridad : 'Moderada';
+
+      return { farmacos, origen, categoria, prioridad, problema, sugerencia };
+    })
+    .filter((item) => item.farmacos.length > 0 || item.problema.length > 0)
+    .sort((a, b) => (PRIORITY_RANK[a.prioridad] ?? 1) - (PRIORITY_RANK[b.prioridad] ?? 1))
+    .map((item, idx) => ({
+      id: `hal-${idx + 1}`,
+      farmacos: item.farmacos || 'No especificado',
+      origen: item.origen,
+      categoria: item.categoria,
+      prioridad: item.prioridad,
+      problema: item.problema,
+      sugerencia: item.sugerencia,
+    }));
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    hasApiKey: Boolean(apiKey),
+    primaryModel: PRIMARY_MODEL,
+  });
+});
 
 app.post('/api/detect-prm', async (req, res) => {
   try {
-    const { medicalEvolution } = req.body;
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY no está configurada en el servidor.',
+      });
+    }
+
+    const { medicalEvolution } = req.body ?? {};
     if (!medicalEvolution || typeof medicalEvolution !== 'string' || !medicalEvolution.trim()) {
       return res.status(400).json({ error: 'La evolución médica es requerida.' });
+    }
+
+    if (medicalEvolution.length > MAX_EVOLUTION_LENGTH) {
+      return res.status(400).json({
+        error: `La evolución médica excede el máximo permitido (${MAX_EVOLUTION_LENGTH} caracteres).`,
+      });
     }
 
     const prompt = `Realiza una REVISIÓN DE LA MEDICACIÓN SIN ENTREVISTA orientada a Atención Primaria de Salud (APS) y pacientes crónicos polimedicados a partir de la siguiente evolución médica / receta.
@@ -119,32 +221,57 @@ ${medicalEvolution.trim()}
     };
 
     let response;
+    let lastError: unknown = null;
+
+    for (const model of MODEL_CANDIDATES) {
+      try {
+        response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config,
+          }),
+          REQUEST_TIMEOUT_MS
+        );
+        lastError = null;
+        break;
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`Model ${model} failed:`, err?.message || err);
+      }
+    }
+
+    if (!response) {
+      throw lastError || new Error('No fue posible obtener respuesta de los modelos de IA.');
+    }
+
+    const rawText = extractJsonText(response.text || '{}');
+    let parsed: Record<string, unknown>;
     try {
-      response = await ai.models.generateContent({
-        model: PRIMARY_MODEL,
-        contents: prompt,
-        config,
-      });
-    } catch (primaryErr: any) {
-      console.warn(`Primary model ${PRIMARY_MODEL} failed, falling back to ${FALLBACK_MODEL}:`, primaryErr?.message);
-      response = await ai.models.generateContent({
-        model: FALLBACK_MODEL,
-        contents: prompt,
-        config,
+      const jsonValue = JSON.parse(rawText);
+      parsed = jsonValue && typeof jsonValue === 'object' ? (jsonValue as Record<string, unknown>) : {};
+    } catch {
+      console.error('Invalid JSON returned by Gemini model.');
+      return res.status(502).json({
+        error: 'El servicio de IA devolvió una respuesta con formato inválido. Intenta nuevamente.',
       });
     }
 
-    const text = response.text || '{}';
-    const parsed = JSON.parse(text);
+    const hallazgos = sanitizeFindings(parsed.hallazgos);
+    const resumenRapido = typeof parsed.resumenRapido === 'string' ? parsed.resumenRapido.trim() : '';
 
     return res.json({
-      resumenRapido: parsed.resumenRapido || '',
-      hallazgos: Array.isArray(parsed.hallazgos) ? parsed.hallazgos : [],
+      resumenRapido,
+      hallazgos,
     });
   } catch (error: any) {
-    console.error('Error in detect-prm:', error);
-    return res.status(500).json({
-      error: error?.message || 'Error al procesar el análisis con Gemini en el servidor.',
+    console.error('Error in detect-prm:', error?.message || error);
+    const isTimeout =
+      typeof error?.message === 'string' && error.message.toLowerCase().includes('tiempo de espera');
+    return res.status(isTimeout ? 504 : 500).json({
+      error: isTimeout
+        ? error.message
+        : 'Error al procesar el análisis con Gemini en el servidor. Intenta nuevamente.',
     });
   }
 });
@@ -152,7 +279,7 @@ ${medicalEvolution.trim()}
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
+    app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   } else {
@@ -165,7 +292,10 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Server listening on port ${port}`);
+    if (!apiKey) {
+      console.warn('Warning: GEMINI_API_KEY is not set. /api/detect-prm will return HTTP 503 until configured.');
+    }
+    console.log(`Server listening on port ${port} (primary model: ${PRIMARY_MODEL})`);
   });
 }
 

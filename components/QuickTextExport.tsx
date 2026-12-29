@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Copy, Check } from 'lucide-react';
+import { copyTextToClipboard } from '../services/clipboardUtils';
 
 interface QuickTextExportProps {
   text: string;
@@ -9,8 +10,9 @@ interface QuickTextExportProps {
 export const QuickTextExport: React.FC<QuickTextExportProps> = ({ text, selectedCount }) => {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(text);
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
