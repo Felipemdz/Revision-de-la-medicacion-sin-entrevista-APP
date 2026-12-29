@@ -9,7 +9,13 @@ import {
   buildDeterministicPromptContext,
   normalizeForMatch,
 } from './services/clinicalRules';
-import { HallazgoClinico, OrigenHallazgo, PerfilPacienteExtraido, PrioridadClinica } from './types';
+import {
+  ClasificacionPRM,
+  HallazgoClinico,
+  OrigenHallazgo,
+  PerfilPacienteExtraido,
+  PrioridadClinica,
+} from './types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,6 +47,7 @@ const MAX_EVOLUTION_LENGTH = 30000;
 const REQUEST_TIMEOUT_MS = 45000;
 
 const ALLOWED_PRIORITIES = new Set(['Alta', 'Moderada', 'Baja']);
+const ALLOWED_PRM_CLASSES = new Set(['Necesidad', 'Efectividad', 'Seguridad']);
 const ALLOWED_CATEGORIES = new Set([
   'Ajuste renal',
   'Beers/STOPP',
@@ -101,7 +108,26 @@ function sanitizeFindings(rawHallazgos: unknown): HallazgoClinico[] {
         ? (rawPrioridad as PrioridadClinica)
         : 'Moderada';
 
-      return { farmacos, origen, categoria, prioridad, problema, sugerencia };
+      const rawPrmClass = typeof item.clasificacionPRM === 'string' ? item.clasificacionPRM.trim() : '';
+      const clasificacionPRM: ClasificacionPRM | undefined = ALLOWED_PRM_CLASSES.has(rawPrmClass)
+        ? (rawPrmClass as ClasificacionPRM)
+        : undefined;
+      const criterioClinico = typeof item.criterioClinico === 'string' ? item.criterioClinico.trim() : '';
+      const fundamento = typeof item.fundamento === 'string' ? item.fundamento.trim() : '';
+      const monitoreo = typeof item.monitoreo === 'string' ? item.monitoreo.trim() : '';
+
+      return {
+        farmacos,
+        origen,
+        categoria,
+        prioridad,
+        problema,
+        sugerencia,
+        clasificacionPRM,
+        criterioClinico,
+        fundamento,
+        monitoreo,
+      };
     })
     .filter((item) => item.farmacos.length > 0 || item.problema.length > 0)
     .sort((a, b) => (PRIORITY_RANK[a.prioridad] ?? 1) - (PRIORITY_RANK[b.prioridad] ?? 1))
@@ -113,6 +139,10 @@ function sanitizeFindings(rawHallazgos: unknown): HallazgoClinico[] {
       prioridad: item.prioridad,
       problema: item.problema,
       sugerencia: item.sugerencia,
+      ...(item.clasificacionPRM ? { clasificacionPRM: item.clasificacionPRM } : {}),
+      ...(item.criterioClinico ? { criterioClinico: item.criterioClinico } : {}),
+      ...(item.fundamento ? { fundamento: item.fundamento } : {}),
+      ...(item.monitoreo ? { monitoreo: item.monitoreo } : {}),
     }));
 }
 
@@ -203,6 +233,10 @@ function mergeHighPriorityDeterministicAlerts(
       prioridad: alerta.prioridad,
       problema: alerta.problema,
       sugerencia: alerta.sugerencia,
+      clasificacionPRM: alerta.clasificacionPRM,
+      criterioClinico: alerta.criterioClinico,
+      fundamento: alerta.fundamento,
+      monitoreo: alerta.monitoreo,
     });
   }
 
@@ -272,6 +306,12 @@ REGLAS DE BREVEDAD ULTRA-RESUMIDA (1 LÍNEA POR HALLAZGO):
 - "problema": frase clínica ultra-directa de máximo 14 palabras explicando el riesgo o problema objetivo (incluyendo dato de laboratorio/edad si consta).
 - "sugerencia": acción clínica concreta de máximo 12 palabras, iniciando con verbo en infinitivo (ej. "suspender y evaluar alternativa analgésica", "reducir dosis y controlar K+/Crea"). NO incluyas "Se sugiere", "Recomendación:" ni "Manejo:".
 - Sin asteriscos, sin comillas, sin texto de relleno.
+
+RESPALDO CLÍNICO BAJO DEMANDA (SOLO PARA DESPLEGAR EN PANTALLA, NO ALTERA LA 1-LÍNEA):
+- "clasificacionPRM": "Necesidad", "Efectividad" o "Seguridad".
+- "criterioClinico": referencia corta si aplica (ej. "Beers 2023", "STOPP v3", "START v3", "KDIGO 2024", "Interacción mayor").
+- "fundamento": 1–2 frases breves con el mecanismo clínico o evidencia objetiva del caso.
+- "monitoreo": parámetro y plazo sugerido de control (ej. "Controlar K+ y creatinina en 7 días").
 
 EVOLUCIÓN MÉDICA / NOTA CLÍNICA:
 ${trimmedEvolution}
@@ -346,6 +386,23 @@ ${trimmedEvolution}
                 sugerencia: {
                   type: Type.STRING,
                   description: 'Conducta concreta en infinitivo (máx. 12 palabras), sin anteponer "Se sugiere" ni "Recomendación:".',
+                },
+                clasificacionPRM: {
+                  type: Type.STRING,
+                  enum: ['Necesidad', 'Efectividad', 'Seguridad'],
+                  description: 'Clasificación PRM general (Necesidad, Efectividad o Seguridad).',
+                },
+                criterioClinico: {
+                  type: Type.STRING,
+                  description: 'Referencia breve opcional (ej. Beers 2023, STOPP v3, KDIGO 2024, Interacción mayor).',
+                },
+                fundamento: {
+                  type: Type.STRING,
+                  description: 'Explicación clínica breve en 1–2 frases para consulta bajo demanda.',
+                },
+                monitoreo: {
+                  type: Type.STRING,
+                  description: 'Parámetro y plazo sugerido de seguimiento.',
                 },
               },
               required: ['farmacos', 'origen', 'categoria', 'prioridad', 'problema', 'sugerencia'],

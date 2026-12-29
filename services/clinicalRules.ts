@@ -1,5 +1,6 @@
 import {
   CargaAnticolinergica,
+  ClasificacionPRM,
   MedicamentoDetectado,
   OrigenHallazgo,
   ParametrosClinicos,
@@ -14,6 +15,10 @@ export interface AlertaDeterministica {
   prioridad: 'Alta' | 'Moderada';
   problema: string;
   sugerencia: string;
+  clasificacionPRM: ClasificacionPRM;
+  criterioClinico: string;
+  fundamento: string;
+  monitoreo: string;
   resumenRegla: string;
   keywords: string[];
 }
@@ -518,6 +523,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Triple Whammy con riesgo de lesión renal aguda${vfg !== null ? ` (VFG ${vfg} mL/min)` : ''}`,
       sugerencia: 'suspender AINE y controlar función renal y electrolitos',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Interacción mayor / KDIGO 2024',
+      fundamento: 'La combinación de IECA/ARA-II, diurético y AINE reduce sinérgicamente la presión de filtración glomerular y favorece falla renal aguda prerrenal.',
+      monitoreo: 'Controlar creatinina/VFG, potasio sérico (K+) y balance hídrico en 7–14 días.',
       resumenRegla: `Triple Whammy (${sraaName} + ${diuName} + ${nsaidName})`,
       keywords: [
         normalizeForMatch(sraaName),
@@ -540,6 +549,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: 'Bloqueo dual SRAA con riesgo de hiperkalemia e hipotensión renal',
       sugerencia: 'suspender uno de los bloqueadores SRAA y controlar K+/Crea',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'KDIGO 2024 / STOPP v3',
+      fundamento: 'El doble bloqueo del eje renina-angiotensina-aldosterona incrementa riesgo de hiperkalemia, hipotensión sintomática y deterioro renal sin beneficio adicional.',
+      monitoreo: 'Controlar PA, creatinina/VFG y K+ a las 2–4 semanas tras ajuste.',
       resumenRegla: `Bloqueo dual SRAA (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2)],
     });
@@ -554,6 +567,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: 'Duplicidad terapéutica de ARA-II con mayor riesgo renal e hiperkalemia',
       sugerencia: 'mantener un solo ARA-II y conciliar receta vigente',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Conciliación / STOPP v3',
+      fundamento: 'Dos ARA-II concurrentes suelen reflejar prescripción duplicada entre niveles de atención y aumentan eventos adversos hemodinámicos y electrolíticos.',
+      monitoreo: 'Controlar PA, creatinina/VFG y K+ en próximo control crónico.',
       resumenRegla: `Duplicidad ARA-II (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2)],
     });
@@ -568,6 +585,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: 'Duplicidad terapéutica de IECA sin beneficio clínico adicional',
       sugerencia: 'mantener un solo IECA y conciliar receta vigente',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Conciliación / STOPP v3',
+      fundamento: 'El uso simultáneo de dos IECA duplica riesgo de hiperkalemia, tos, hipotensión y falla renal sin mejorar eficacia antihipertensiva.',
+      monitoreo: 'Controlar PA, creatinina/VFG y K+ tras conciliar receta.',
       resumenRegla: `Duplicidad IECA (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2)],
     });
@@ -585,6 +606,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: 'Duplicidad de AINEs con alto riesgo gastrointestinal y renal',
       sugerencia: 'suspender al menos uno y evaluar analgesia segura',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Beers 2023 / STOPP v3',
+      fundamento: 'Asociar dos antiinflamatorios multiplica riesgo de hemorragia digestiva alta, nefrotoxicidad y descompensación cardiovascular.',
+      monitoreo: 'Vigilar síntomas gastrointestinales, PA y creatinina/VFG.',
       resumenRegla: `Duplicidad AINE (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2)],
     });
@@ -602,6 +627,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Moderada',
       problema: 'Duplicidad de benzodiacepinas con riesgo de sedación y caídas',
       sugerencia: 'consolidar en un solo fármaco e iniciar desescalada gradual',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Beers 2023 / STOPP v3',
+      fundamento: 'El uso concurrente de benzodiacepinas potencia sedación diurna, deterioro psicomotor, caídas y riesgo de dependencia sin mejorar eficacia.',
+      monitoreo: 'Evaluar somnolencia, caídas y plan de desprescripción progresiva (no suspender bruscamente).',
       resumenRegla: `Duplicidad BZD (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2)],
     });
@@ -619,6 +648,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Moderada',
       problema: 'Duplicidad de inhibidores de bomba de protones sin indicación',
       sugerencia: 'mantener un solo IBP en dosis mínima efectiva',
+      clasificacionPRM: 'Necesidad',
+      criterioClinico: 'Conciliación / STOPP v3',
+      fundamento: 'Prescribir dos IBP simultáneos carece de beneficio clínico y aumenta carga medicamentosa e interacciones innecesarias.',
+      monitoreo: 'Confirmar indicación vigente de gastroprotección y duración estimada.',
       resumenRegla: `Duplicidad IBP (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2)],
     });
@@ -635,6 +668,10 @@ export function analyzeClinicalTextDeterministic(
         prioridad: 'Alta',
         problema: `Contraindicada con VFG ${vfg} mL/min por riesgo de acidosis láctica`,
         sugerencia: 'suspender metformina y evaluar alternativa hipoglicemiante segura',
+        clasificacionPRM: 'Seguridad',
+        criterioClinico: 'KDIGO 2024 / FDA',
+        fundamento: `Con VFG <30 mL/min (actual ${vfg} mL/min) disminuye la depuración renal de metformina y aumenta el riesgo de acidosis láctica asociada a metformina.`,
+        monitoreo: 'Controlar glicemias/HbA1c tras ajuste y repetir VFG en 1–3 meses.',
         resumenRegla: `Metformina contraindicada (VFG ${vfg} mL/min)`,
         keywords: ['metformina'],
       });
@@ -647,6 +684,10 @@ export function analyzeClinicalTextDeterministic(
         prioridad: 'Moderada',
         problema: `Con VFG ${vfg} mL/min requiere restricción de dosis renal`,
         sugerencia: 'limitar dosis máxima a 1000 mg/día y controlar VFG',
+        clasificacionPRM: 'Seguridad',
+        criterioClinico: 'KDIGO 2024',
+        fundamento: `En ERC estadio G3b (VFG ${vfg} mL/min) se recomienda no iniciar y reducir dosis máxima a 1000 mg/día con vigilancia estrecha.`,
+        monitoreo: 'Controlar VFG cada 3–6 meses y suspender ante deshidratación o deterioro agudo.',
         resumenRegla: `Metformina ajuste renal (VFG ${vfg} mL/min)`,
         keywords: ['metformina'],
       });
@@ -669,6 +710,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Alto riesgo de hipoglicemia prolongada ${context}`,
       sugerencia: 'suspender glibenclamida y evaluar alternativa con menor riesgo hipoglicémico',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Beers 2023 / STOPP v3',
+      fundamento: 'Glibenclamida tiene metabolitos activos de eliminación renal y vida media larga, produciendo hipoglicemias severas y prolongadas en adultos mayores o ERC.',
+      monitoreo: 'Monitorear glicemias capilares y ajustar meta HbA1c según fragilidad.',
       resumenRegla: `Glibenclamida Beers/STOPP (${context})`,
       keywords: ['glibenclamida'],
     });
@@ -685,6 +730,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Riesgo de progresión de daño renal con VFG ${vfg} mL/min`,
       sugerencia: 'suspender AINE y considerar alternativa analgésica no nefrotóxica',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'KDIGO 2024 / Beers 2023',
+      fundamento: `Los AINEs/COX-2 inhiben prostaglandinas vasodilatadoras renales y empeoran la función glomerular, especialmente con VFG ${vfg} mL/min.`,
+      monitoreo: 'Controlar creatinina/VFG, K+ y PA si se requirió uso agudo.',
       resumenRegla: `${nsaidName} en ERC (VFG ${vfg} mL/min)`,
       keywords: [normalizeForMatch(nsaidName)],
     });
@@ -703,6 +752,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Alto riesgo de hiperkalemia grave (${reasons.join(', ')})`,
       sugerencia: 'suspender espironolactona y controlar K+ y creatinina seriados',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'KDIGO 2024 / Seguridad',
+      fundamento: 'Los antagonistas de mineralocorticoides reducen la excreción renal de potasio y exponen a arritmias graves ante hiperkalemia o ERC avanzada.',
+      monitoreo: 'Controlar K+ sérico y función renal dentro de 3–7 días según valor basal.',
       resumenRegla: `Espironolactona alerta (${reasons.join(', ')})`,
       keywords: ['espironolactona'],
     });
@@ -718,6 +771,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Ineficaz y con riesgo de toxicidad con VFG ${vfg} mL/min`,
       sugerencia: 'suspender nitrofurantoína y elegir antibiótico según función renal',
+      clasificacionPRM: 'Efectividad',
+      criterioClinico: 'Beers 2023 / Ajuste renal',
+      fundamento: `Con VFG <30 mL/min (actual ${vfg} mL/min) nitrofurantoína alcanza concentraciones urinarias insuficientes y aumenta riesgo de neuropatía y toxicidad pulmonar.`,
+      monitoreo: 'Revisar urocultivo/antibiograma y respuesta clínica con esquema alternativo.',
       resumenRegla: `Nitrofurantoína contraindicada (VFG ${vfg} mL/min)`,
       keywords: ['nitrofurantoina'],
     });
@@ -740,6 +797,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: isHigh ? 'Alta' : 'Moderada',
       problema: detail,
       sugerencia: 'reducir dosis (≤0.125 mg/día) y evaluar digoxinemia y K+',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Beers 2023 / Ajuste renal',
+      fundamento: 'Digoxina tiene margen terapéutico estrecho y eliminación mayoritariamente renal; dosis ≥0.25 mg/día en adulto mayor o ERC predisponen a toxicidad.',
+      monitoreo: 'Vigilar FC, K+, función renal y síntomas de intoxicación digitálica.',
       resumenRegla: `Digoxina ajuste renal/edad${doseMg !== null ? ` (${doseMg} mg)` : ''}`,
       keywords: ['digoxina'],
     });
@@ -757,6 +818,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: isOlder ? 'Alta' : 'Moderada',
       problema: `Carga anticolinérgica alta (ACB ${cargaAnticolinergica.puntajeTotal}) con riesgo de delirium y caídas`,
       sugerencia: 'desprescribir o rotar fármacos anticolinérgicos por alternativas seguras',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Escala ACB / Beers 2023',
+      fundamento: `Puntaje acumulado ACB ${cargaAnticolinergica.puntajeTotal} (${contribNames.join(', ')}) se asocia a mayor riesgo de caídas, confusión, retención urinaria y deterioro cognitivo.`,
+      monitoreo: 'Reevaluar sedación, caídas, constipación y funcionalidad cognitiva en control.',
       resumenRegla: `Carga anticolinérgica alta ACB ${cargaAnticolinergica.puntajeTotal} (${contribNames.join(', ')})`,
       keywords: contribNames.map(normalizeForMatch),
     });
@@ -774,6 +839,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Riesgo de prolongación QTc y arritmia ventricular${parametros.qtcMs !== null ? ` (QTc basal ${parametros.qtcMs} ms)` : ''}`,
       sugerencia: 'evitar asociación o monitorear ECG seriado y electrolitos (K+/Mg2+)',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'Interacción mayor / CredibleMeds',
+      fundamento: 'Dos fármacos con potencial proarrítmico suman efecto bloqueador IKr y aumentan riesgo de torsades de pointes, especialmente si QTc basal ≥470 ms.',
+      monitoreo: 'Realizar ECG de control (QTc) y corregir K+/Mg2+ si no puede evitarse.',
       resumenRegla: `Riesgo QTc aditivo (${f1} + ${f2})`,
       keywords: [normalizeForMatch(f1), normalizeForMatch(f2), 'qtc'],
     });
@@ -787,6 +856,10 @@ export function analyzeClinicalTextDeterministic(
       prioridad: 'Alta',
       problema: `Fármaco proarrítmico con QTc basal prolongado (${parametros.qtcMs} ms)`,
       sugerencia: 'revaluar necesidad clínica, corregir K+/Mg2+ y controlar ECG',
+      clasificacionPRM: 'Seguridad',
+      criterioClinico: 'CredibleMeds / Seguridad',
+      fundamento: `Con QTc basal de ${parametros.qtcMs} ms, mantener fármacos que prolongan la repolarización incrementa riesgo de arritmia ventricular.`,
+      monitoreo: 'Controlar ECG seriado y electrolitos plasmáticos (K+/Mg2+).',
       resumenRegla: `${f1} con QTc basal prolongado (${parametros.qtcMs} ms)`,
       keywords: [normalizeForMatch(f1), 'qtc'],
     });

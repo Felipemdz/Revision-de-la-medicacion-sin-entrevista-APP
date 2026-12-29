@@ -2,6 +2,8 @@ export type PrioridadClinica = 'Alta' | 'Moderada' | 'Baja';
 
 export type OrigenHallazgo = 'PRM' | 'Interacción';
 
+export type ClasificacionPRM = 'Necesidad' | 'Efectividad' | 'Seguridad';
+
 export type CategoriaClinica =
   | 'Ajuste renal'
   | 'Beers/STOPP'
@@ -20,6 +22,24 @@ export interface HallazgoClinico {
   prioridad: PrioridadClinica;
   problema: string;
   sugerencia: string;
+  clasificacionPRM?: ClasificacionPRM;
+  criterioClinico?: string;
+  fundamento?: string;
+  monitoreo?: string;
+  esManual?: boolean;
+}
+
+export interface QuickClinicalData {
+  edad: string;
+  sexo: '' | 'F' | 'M';
+  pesoKg: string;
+  creatininaMgDl: string;
+  vfg: string;
+  potasioMeqL: string;
+  hba1cPct: string;
+  pa: string;
+  inr: string;
+  alergias: string;
 }
 
 export interface MedicamentoDetectado {

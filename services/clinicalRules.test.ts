@@ -160,4 +160,16 @@ Receta:
     const promptContext = buildDeterministicPromptContext(resCalc);
     expect(promptContext).toContain('CKD-EPI 2021');
   });
+
+  it('includes clinical traceability metadata on every deterministic alert', () => {
+    const res = analyzeClinicalTextDeterministic(CASE_1_TRIPLE_WHAMMY);
+    expect(res.alertasDeterministicas.length).toBeGreaterThan(0);
+
+    for (const alerta of res.alertasDeterministicas) {
+      expect(['Necesidad', 'Efectividad', 'Seguridad']).toContain(alerta.clasificacionPRM);
+      expect(alerta.criterioClinico.trim().length).toBeGreaterThan(0);
+      expect(alerta.fundamento.trim().length).toBeGreaterThan(0);
+      expect(alerta.monitoreo.trim().length).toBeGreaterThan(0);
+    }
+  });
 });
