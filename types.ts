@@ -94,3 +94,22 @@ export interface ProcessingState {
   error: string | null;
   result: RevisionMedicacionResult | null;
 }
+
+export type ClinicalNoteFormat = 'sismaule' | 'soap' | 'interconsulta';
+
+export interface SessionReviewEntry {
+  id: string;
+  timestamp: string;
+  edad: number | null;
+  sexo: 'F' | 'M' | null;
+  totalMedicamentos: number;
+  vfgEfectiva: number | null;
+  acbTotal: number;
+  totalHallazgos: number;
+  altaCount: number;
+  moderadaCount: number;
+  bajaCount: number;
+  categorias: Record<string, number>;
+  resumenRapido: string;
+  notaClinica: string;
+}

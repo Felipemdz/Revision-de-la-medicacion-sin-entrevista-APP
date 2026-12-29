@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatClinicalNote,
+  formatClinicalOutput,
   formatSingleFinding,
   normalizeCategoryLabel,
   normalizeDrugLabel,
 } from './formatUtils';
-import { HallazgoClinico } from '../types';
+import { HallazgoClinico, PerfilPacienteExtraido } from '../types';
 
 describe('formatUtils', () => {
   it('normalizes drug separators consistently', () => {
@@ -96,5 +97,92 @@ describe('formatUtils', () => {
         '- Potasio sérico (K+).',
       ].join('\n')
     );
+  });
+
+  it('formats output in sismaule, soap, and interconsulta modes', () => {
+    const findings: HallazgoClinico[] = [
+      {
+        id: 'hal-1',
+        farmacos: 'Metformina',
+        origen: 'PRM',
+        categoria: 'Ajuste renal',
+        prioridad: 'Alta',
+        problema: 'Contraindicada con VFG 28 mL/min',
+        sugerencia: 'suspender metformina',
+        monitoreo: 'Controlar VFG en 1 mes',
+      },
+      {
+        id: 'hal-2',
+        farmacos: 'Omeprazol',
+        origen: 'PRM',
+        categoria: 'Necesidad',
+        prioridad: 'Baja',
+        problema: 'Uso prolongado sin indicación documentada',
+        sugerencia: 'revaluar desprescripción',
+      },
+    ];
+
+    const perfil: PerfilPacienteExtraido = {
+      diagnosticos: ['DM2', 'HTA'],
+      medicamentos: [{ nombre: 'Metformina', dosis: '850 mg c/12 hrs' }],
+      totalMedicamentos: 1,
+      polimedicacion: 'No',
+      parametros: {
+        edad: 78,
+        sexo: 'F',
+        pesoKg: null,
+        creatininaMgDl: 1.8,
+        vfgDocumentada: 28,
+        vfgCkdEpi: 28,
+        vfgEfectiva: 28,
+        estadioERC: 'G4',
+        crClCockcroftGault: null,
+        potasioMeqL: 5.4,
+        hba1cPct: null,
+        inr: null,
+        qtcMs: null,
+        pa: '155/90',
+      },
+      cargaAnticolinergica: {
+        puntajeTotal: 0,
+        nivel: 'Nula',
+        farmacosContribuyentes: [],
+      },
+      datosFaltantes: ['HbA1c reciente'],
+      reglasDeterministicasActivadas: [],
+    };
+
+    const sismaule = formatClinicalOutput({
+      format: 'sismaule',
+      selectedFindings: findings,
+      perfilPaciente: perfil,
+    });
+    expect(sismaule.startsWith('Revisión de Medicación\n')).toBe(true);
+
+    const soap = formatClinicalOutput({
+      format: 'soap',
+      selectedFindings: findings,
+      resumenRapido: 'Ajuste renal prioritario.',
+      perfilPaciente: perfil,
+      missingDataToInclude: ['HbA1c reciente'],
+    });
+    expect(soap).toContain('O (Datos objetivos):');
+    expect(soap).toContain('VFG 28 mL/min (G4)');
+    expect(soap).toContain('A (Evaluación farmacoterapéutica):');
+    expect(soap).toContain('P (Plan farmacéutico):');
+    expect(soap).toContain('Monitoreo: Controlar VFG en 1 mes.');
+    expect(soap).toContain('Antecedentes sugeridos a controlar:');
+
+    const interconsulta = formatClinicalOutput({
+      format: 'interconsulta',
+      selectedFindings: findings,
+      perfilPaciente: perfil,
+      missingDataToInclude: ['HbA1c reciente'],
+    });
+    expect(interconsulta).toContain('Sugerencia Farmacoterapéutica');
+    expect(interconsulta).toContain('Prioridad Alta:');
+    expect(interconsulta).toContain('Prioridad Baja:');
+    expect(interconsulta).not.toContain('Prioridad Moderada:');
+    expect(interconsulta).toContain('  Monitoreo: Controlar VFG en 1 mes.');
   });
 });
