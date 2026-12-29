@@ -72,19 +72,34 @@ export function formatSingleFinding(h: HallazgoClinico): string {
 
 /**
  * Genera el bloque plano completo para la ficha clínica usando únicamente
- * los hallazgos seleccionados por el profesional.
+ * los hallazgos seleccionados por el profesional y, si se indica, los
+ * antecedentes/exámenes sugeridos a controlar.
  */
-export function formatClinicalNote(selectedFindings: HallazgoClinico[]): string {
+export function formatClinicalNote(
+  selectedFindings: HallazgoClinico[],
+  missingDataToInclude?: string[]
+): string {
   const lines: string[] = ['Revisión de Medicación'];
 
   if (selectedFindings.length === 0) {
     lines.push('- Sin hallazgos farmacoterapéuticos relevantes en los antecedentes revisados.');
-    return lines.join('\n');
+  } else {
+    selectedFindings.forEach((item) => {
+      lines.push(formatSingleFinding(item));
+    });
   }
 
-  selectedFindings.forEach((item) => {
-    lines.push(formatSingleFinding(item));
-  });
+  const cleanMissing = Array.isArray(missingDataToInclude)
+    ? missingDataToInclude.map((item) => stripFormatting(item)).filter(Boolean)
+    : [];
+
+  if (cleanMissing.length > 0) {
+    lines.push('');
+    lines.push('Antecedentes sugeridos a controlar:');
+    cleanMissing.forEach((item) => {
+      lines.push(`- ${cleanPeriod(item)}.`);
+    });
+  }
 
   return lines.join('\n');
 }
