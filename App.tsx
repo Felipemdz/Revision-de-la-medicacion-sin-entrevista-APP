@@ -1,0 +1,521 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clipboard,
+  Copy,
+  Download,
+  Loader2,
+  RotateCcw,
+} from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import { detectPRMAndInteractions } from './services/geminiService';
+import { formatClinicalNote } from './services/formatUtils';
+import { ProcessingState } from './types';
+import { UnifiedFindingsList } from './components/UnifiedFindingsList';
+import { QuickTextExport } from './components/QuickTextExport';
+
+const APS_SAMPLE_CASES = [
+  {
+    title: 'CV + ERC + AINE (Triple Whammy)',
+    text: `Paciente femenino 78 años, control cardiovascular APS. HTA, DM2, Falla Cardíaca FEy 40%, Osteoartrosis de rodilla.
+Evolución: Refiere edema de EEII y dolor articular. Creatinina 1.8 mg/dL (previo 1.1), VFG 28 mL/min. K+: 5.4 mEq/L. PA: 155/90 mmHg.
+Receta vigente:
+- Enalapril 20 mg c/12 hrs
+- Espironolactona 25 mg/día
+- Furosemida 40 mg/día
+- Metformina 850 mg c/12 hrs
+- Celecoxib 200 mg c/12 hrs (iniciado hace 1 semana)
+- Digoxina 0.25 mg/día
+- Omeprazol 20 mg/día (uso continuo hace 3 años sin antecedente de úlcera ni HDA)
+- Clopidogrel 75 mg/día`,
+  },
+  {
+    title: 'Adulto Mayor Beers/STOPP',
+    text: `Paciente masculino 82 años, control crónico APS. DM2, HTA, insomnio crónico, antecedente de 2 caídas en último trimestre.
+Evolución: Glicemias capilares matinales 58–65 mg/dL, HbA1c 6.1%. VFG 36 mL/min.
+Terapia crónica actual:
+- Glibenclamida 5 mg c/12 hrs
+- Clonazepam 1 mg noche (hace 4 años)
+- Amitriptilina 25 mg noche por dolor neuropático leve
+- Enalapril 10 mg c/12 hrs
+- Atorvastatina 20 mg noche
+- Omeprazol 20 mg/día sin indicación documentada`,
+  },
+  {
+    title: 'Duplicidad + QTc / Anticoagulación',
+    text: `Paciente masculino 68 años, FA crónica, HTA y DM2. Trae receta de extrasistema y control CESFAM.
+Evolución: Consulta por cuadro bronquial agudo. ECG previo con QTc 485 ms. INR actual: 3.9. VFG 52 mL/min.
+Terapia indicada:
+- Acenocumarol 2 mg según esquema
+- Amiodarona 200 mg/día
+- Claritromicina 500 mg c/12 hrs por 7 días
+- Losartán 50 mg c/12 hrs
+- Candesartán 8 mg/día
+- Vildagliptina 50 mg c/12 hrs
+- Insulina NPH 22 UI AM / 10 UI PM`,
+  },
+];
+
+const App: React.FC = () => {
+  const [medicalEvolution, setMedicalEvolution] = useState('');
+  const [inputNotice, setInputNotice] = useState<string | null>(null);
+  const [state, setState] = useState<ProcessingState>({
+    isLoading: false,
+    error: null,
+    result: null,
+  });
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [copiedAll, setCopiedAll] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+
+  const resultRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const selectedFindings = useMemo(() => {
+    if (!state.result) return [];
+    return state.result.hallazgos.filter((h) => selectedIds.has(h.id));
+  }, [state.result, selectedIds]);
+
+  const clinicalNoteText = useMemo(() => {
+    return formatClinicalNote(selectedFindings);
+  }, [selectedFindings]);
+
+  const handleProcess = async () => {
+    if (!medicalEvolution.trim()) {
+      setInputNotice('Pega la evolución médica o receta para iniciar la revisión.');
+      textareaRef.current?.focus();
+      return;
+    }
+
+    setInputNotice(null);
+    setState({ isLoading: true, error: null, result: null });
+    setSelectedIds(new Set());
+
+    try {
+      const result = await detectPRMAndInteractions(medicalEvolution);
+      // Preseleccionar automáticamente hallazgos de prioridad Alta y Moderada
+      const initialSelected = new Set(
+        result.hallazgos
+          .filter((h) => h.prioridad === 'Alta' || h.prioridad === 'Moderada')
+          .map((h) => h.id)
+      );
+      setSelectedIds(initialSelected);
+      setState({ isLoading: false, error: null, result });
+      setTimeout(() => {
+        resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
+    } catch (err: any) {
+      setState({
+        isLoading: false,
+        error: err?.message || 'Ocurrió un error al procesar la revisión. Intenta nuevamente.',
+        result: null,
+      });
+    }
+  };
+
+  const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        setMedicalEvolution(text);
+        setInputNotice(null);
+        textareaRef.current?.focus();
+      }
+    } catch {
+      setInputNotice('No se pudo leer el portapapeles. Pega manualmente con Ctrl+V o Cmd+V.');
+      textareaRef.current?.focus();
+    }
+  };
+
+  const handleClear = () => {
+    setMedicalEvolution('');
+    setInputNotice(null);
+    setState({ isLoading: false, error: null, result: null });
+    setSelectedIds(new Set());
+    setShowPreview(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleToggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAll = () => {
+    if (!state.result) return;
+    setSelectedIds(new Set(state.result.hallazgos.map((h) => h.id)));
+  };
+
+  const handleSelectHighModerate = () => {
+    if (!state.result) return;
+    setSelectedIds(
+      new Set(
+        state.result.hallazgos
+          .filter((h) => h.prioridad === 'Alta' || h.prioridad === 'Moderada')
+          .map((h) => h.id)
+      )
+    );
+  };
+
+  const handleSelectNone = () => {
+    setSelectedIds(new Set());
+  };
+
+  const handleCopySelected = () => {
+    if (!state.result) return;
+    navigator.clipboard.writeText(clinicalNoteText);
+    setCopiedAll(true);
+    setTimeout(() => setCopiedAll(false), 1800);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      handleProcess();
+    }
+  };
+
+  const handleDownloadPDF = () => {
+    if (!state.result) return;
+    const doc = new jsPDF();
+    const pageWidth = doc.internal.pageSize.getWidth();
+    let y = 18;
+
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, pageWidth, 28, 'F');
+    doc.setFont('helvetica', 'bold').setFontSize(13).setTextColor(255, 255, 255);
+    doc.text('REVISIÓN DE MEDICACIÓN SIN ENTREVISTA (APS)', 15, 14);
+    doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(203, 213, 225);
+    doc.text(`Fecha: ${new Date().toLocaleString()}`, 15, 22);
+
+    y = 38;
+    const lines = doc.splitTextToSize(clinicalNoteText, pageWidth - 30);
+    doc.setFont('courier', 'normal').setFontSize(9.5).setTextColor(30, 41, 59);
+
+    lines.forEach((line: string) => {
+      if (y > 275) {
+        doc.addPage();
+        y = 20;
+      }
+      if (line === 'Revisión de Medicación') {
+        doc.setFont('courier', 'bold').setTextColor(15, 23, 42);
+        doc.text(line, 15, y);
+        doc.setFont('courier', 'normal').setTextColor(30, 41, 59);
+      } else {
+        doc.text(line, 15, y);
+      }
+      y += 5.5;
+    });
+
+    doc.save(`Revision_Medicacion_${new Date().toISOString().slice(0, 10)}.pdf`);
+  };
+
+  const totalFindings = state.result?.hallazgos.length ?? 0;
+  const selectedCount = selectedFindings.length;
+  const canCopyNote = state.result !== null && (totalFindings === 0 || selectedCount > 0);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans flex flex-col selection:bg-teal-100 selection:text-teal-900">
+      {/* Clean Single-Row Top Bar */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+          <span className="font-display font-bold text-base text-slate-900 tracking-tight whitespace-nowrap shrink-0">
+            Revisión de Medicación APS
+          </span>
+
+          <nav
+            aria-label="Secciones de la revisión"
+            className="hidden sm:flex items-center gap-6 text-xs font-medium text-slate-600"
+          >
+            <a
+              href="#evolucion"
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            >
+              Evolución
+            </a>
+            {state.result && (
+              <a
+                href="#hallazgos"
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                Hallazgos ({totalFindings})
+              </a>
+            )}
+          </nav>
+
+          <div className="flex items-center shrink-0">
+            {medicalEvolution ? (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                <RotateCcw size={14} />
+                <span>Limpiar</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handlePasteClipboard}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                <Clipboard size={14} />
+                <span>Pegar ficha</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-7 flex-grow space-y-6 w-full">
+        {/* Intro Context Line */}
+        <div className="space-y-1">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight [text-wrap:balance]">
+            Evaluación farmacoterapéutica sin entrevista
+          </h1>
+          <p className="text-sm text-slate-600">
+            Detecta PRM, ajuste renal, criterios Beers/STOPP e interacciones relevantes en una lista única de 1 línea por hallazgo lista para ficha clínica.
+          </p>
+        </div>
+
+        {/* Input Section */}
+        <section
+          id="evolucion"
+          className="bg-white rounded-xl border border-slate-200 overflow-hidden transition-colors focus-within:border-teal-600"
+        >
+          <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3">
+            <label
+              htmlFor="evolution-input"
+              className="font-display font-semibold text-slate-800 text-sm"
+            >
+              Evolución médica, diagnósticos y receta vigente
+            </label>
+
+            <button
+              type="button"
+              onClick={handlePasteClipboard}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            >
+              <Clipboard size={13} className="text-teal-700" />
+              <span>Pegar</span>
+            </button>
+          </div>
+
+          <div className="p-5">
+            <textarea
+              id="evolution-input"
+              ref={textareaRef}
+              rows={8}
+              value={medicalEvolution}
+              onChange={(e) => {
+                setMedicalEvolution(e.target.value);
+                if (inputNotice) setInputNotice(null);
+              }}
+              onKeyDown={handleKeyDown}
+              placeholder="Pega aquí la evolución clínica, edad, laboratorios (VFG, creatinina, K+, HbA1c, INR) y medicamentos indicados..."
+              className="w-full font-sans text-sm text-slate-800 leading-relaxed bg-transparent border-0 focus:outline-none focus:ring-0 resize-y min-h-[168px] placeholder:text-slate-400"
+            />
+
+            {inputNotice && (
+              <p className="mt-2 text-xs font-medium text-amber-700" role="alert">
+                {inputNotice}
+              </p>
+            )}
+
+            {/* Sample APS Cases & Primary Action */}
+            <div className="mt-4 pt-4 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-500 font-medium">Casos APS:</span>
+                {APS_SAMPLE_CASES.map((sample, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setMedicalEvolution(sample.text);
+                      setInputNotice(null);
+                      textareaRef.current?.focus();
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 font-medium text-xs transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                  >
+                    {sample.title}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-3 ml-auto">
+                <span className="text-xs text-slate-400 hidden sm:inline font-mono">
+                  Ctrl+Enter
+                </span>
+                <button
+                  type="button"
+                  onClick={handleProcess}
+                  disabled={state.isLoading}
+                  className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg font-display font-semibold text-sm text-white whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 ${
+                    state.isLoading
+                      ? 'bg-slate-400 cursor-wait'
+                      : 'bg-teal-700 hover:bg-teal-800'
+                  }`}
+                >
+                  {state.isLoading ? (
+                    <>
+                      <Loader2 size={15} className="animate-spin" />
+                      <span>Revisando terapia...</span>
+                    </>
+                  ) : (
+                    <span>Revisar terapia</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Error Alert */}
+        {state.error && (
+          <div
+            role="alert"
+            className="bg-red-50 border border-red-200 text-red-800 px-5 py-4 rounded-xl flex items-start gap-3 text-sm"
+          >
+            <AlertCircle size={18} className="shrink-0 text-red-600 mt-0.5" />
+            <p className="font-medium">{state.error}</p>
+          </div>
+        )}
+
+        {/* Loading Skeleton matching Unified Findings List geometry */}
+        {state.isLoading && (
+          <section
+            aria-label="Cargando análisis clínico"
+            className="bg-white rounded-xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/60 flex items-center justify-between">
+              <div className="h-5 w-48 bg-slate-200/80 rounded animate-pulse" />
+              <div className="h-5 w-32 bg-slate-200/80 rounded animate-pulse" />
+            </div>
+            <div className="divide-y divide-slate-200/80">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="px-5 py-4 flex items-start gap-3.5">
+                  <div className="h-4 w-4 mt-1 bg-slate-200 rounded animate-pulse shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-4 w-56 bg-slate-200/80 rounded animate-pulse" />
+                    <div className="h-4 w-full max-w-2xl bg-slate-100 rounded animate-pulse" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Results Workspace */}
+        {state.result && !state.isLoading && (
+          <div id="hallazgos" ref={resultRef} className="space-y-4">
+            {/* Summary & Export Action Bar */}
+            <section className="bg-white rounded-xl px-5 py-4 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-display font-semibold text-slate-900 text-sm">
+                  {state.result.resumenRapido}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span className="font-mono tabular-nums">
+                    {totalFindings} {totalFindings === 1 ? 'hallazgo' : 'hallazgos'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-teal-800 font-medium">
+                    {selectedCount} {selectedCount === 1 ? 'seleccionado' : 'seleccionados'} para ficha
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowPreview((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                    showPreview
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {showPreview ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  <span>Vista previa</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopySelected}
+                  disabled={!canCopyNote}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 ${
+                    !canCopyNote
+                      ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                      : copiedAll
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-teal-700 hover:bg-teal-800 text-white'
+                  }`}
+                >
+                  {copiedAll ? <Check size={14} /> : <Copy size={14} />}
+                  <span>
+                    {copiedAll
+                      ? 'Copiado a ficha'
+                      : totalFindings === 0
+                        ? 'Copiar nota sin hallazgos'
+                        : `Copiar seleccionados (${selectedCount})`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadPDF}
+                  disabled={!canCopyNote}
+                  title="Descargar selección en PDF"
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                    !canCopyNote
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Download size={14} />
+                  <span>PDF</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Live Collapsible Clinical Note Preview */}
+            {showPreview && (
+              <QuickTextExport text={clinicalNoteText} selectedCount={selectedCount} />
+            )}
+
+            {/* Unified Selectable Findings List */}
+            <UnifiedFindingsList
+              hallazgos={state.result.hallazgos}
+              selectedIds={selectedIds}
+              onToggleSelect={handleToggleSelect}
+              onSelectAll={handleSelectAll}
+              onSelectHighModerate={handleSelectHighModerate}
+              onSelectNone={handleSelectNone}
+            />
+          </div>
+        )}
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="bg-white border-t border-slate-200 py-4 mt-auto">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+          <p>Farmacia Clínica APS · Revisión de Medicación sin Entrevista</p>
+          <p>Herramienta de apoyo técnico; validar siempre según criterio clínico.</p>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+export default App;

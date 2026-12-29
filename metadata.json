@@ -1,0 +1,8 @@
+{
+  "name": "Detector Rápido de PRM e Interacciones",
+  "description": "Herramienta clínica ultra-rápida y concisa para detectar únicamente Problemas Relacionados con Medicamentos (PRM) e Interacciones Farmacológicas a partir de la evolución médica.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

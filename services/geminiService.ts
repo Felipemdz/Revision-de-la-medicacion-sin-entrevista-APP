@@ -1,0 +1,63 @@
+import {
+  HallazgoClinico,
+  OrigenHallazgo,
+  PrioridadClinica,
+  RevisionMedicacionResult,
+} from '../types';
+
+const PRIORITY_RANK: Record<PrioridadClinica, number> = {
+  Alta: 0,
+  Moderada: 1,
+  Baja: 2,
+};
+
+export async function detectPRMAndInteractions(
+  medicalEvolution: string
+): Promise<RevisionMedicacionResult> {
+  const response = await fetch('/api/detect-prm', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ medicalEvolution }),
+  });
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(
+      errorData.error || `Error en el servidor al realizar el análisis (${response.status})`
+    );
+  }
+
+  const data = await response.json();
+
+  const rawHallazgos = Array.isArray(data.hallazgos) ? data.hallazgos : [];
+
+  const hallazgos: HallazgoClinico[] = rawHallazgos
+    .map((item: any, idx: number): HallazgoClinico => {
+      const prioridad: PrioridadClinica = ['Alta', 'Moderada', 'Baja'].includes(item.prioridad)
+        ? item.prioridad
+        : 'Moderada';
+      const origen: OrigenHallazgo = item.origen === 'Interacción' ? 'Interacción' : 'PRM';
+
+      return {
+        id: item.id || `hal-${idx + 1}`,
+        farmacos: item.farmacos || 'No especificado',
+        origen,
+        categoria: item.categoria || (origen === 'Interacción' ? 'Interacción' : 'Seguridad'),
+        prioridad,
+        problema: item.problema || '',
+        sugerencia: item.sugerencia || '',
+      };
+    })
+    .sort((a: HallazgoClinico, b: HallazgoClinico) => PRIORITY_RANK[a.prioridad] - PRIORITY_RANK[b.prioridad]);
+
+  return {
+    resumenRapido:
+      data.resumenRapido ||
+      (hallazgos.length === 0
+        ? 'Sin hallazgos farmacoterapéuticos relevantes en los antecedentes revisados.'
+        : `Se identificaron ${hallazgos.length} hallazgo${hallazgos.length === 1 ? '' : 's'} clínico${hallazgos.length === 1 ? '' : 's'} priorizados.`),
+    hallazgos,
+  };
+}
