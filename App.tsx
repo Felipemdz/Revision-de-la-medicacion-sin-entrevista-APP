@@ -9,10 +9,19 @@ import {
   Download,
   Loader2,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { detectPRMAndInteractions } from './services/geminiService';
 import { formatClinicalNote } from './services/formatUtils';
+import { copyTextToClipboard } from './services/clipboardUtils';
+import {
+  anonymizeClinicalText,
+  detectSensitiveData,
+  formatSensitiveSummary,
+} from './services/privacyUtils';
 import { ProcessingState } from './types';
 import { UnifiedFindingsList } from './components/UnifiedFindingsList';
 import { QuickTextExport } from './components/QuickTextExport';
@@ -62,6 +71,8 @@ Terapia indicada:
 const App: React.FC = () => {
   const [medicalEvolution, setMedicalEvolution] = useState('');
   const [inputNotice, setInputNotice] = useState<string | null>(null);
+  const [previousTextBeforeAnonymize, setPreviousTextBeforeAnonymize] = useState<string | null>(null);
+  const [anonymizedNotice, setAnonymizedNotice] = useState<string | null>(null);
   const [state, setState] = useState<ProcessingState>({
     isLoading: false,
     error: null,
@@ -73,6 +84,15 @@ const App: React.FC = () => {
 
   const resultRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const detectedSensitiveItems = useMemo(() => {
+    return detectSensitiveData(medicalEvolution);
+  }, [medicalEvolution]);
+
+  const sensitiveSummary = useMemo(() => {
+    return formatSensitiveSummary(detectedSensitiveItems);
+  }, [detectedSensitiveItems]);
 
   const selectedFindings = useMemo(() => {
     if (!state.result) return [];
@@ -83,6 +103,42 @@ const App: React.FC = () => {
     return formatClinicalNote(selectedFindings);
   }, [selectedFindings]);
 
+  const handleAnonymize = () => {
+    if (!medicalEvolution.trim()) return;
+    const { anonymizedText, replacementsCount, items } = anonymizeClinicalText(medicalEvolution);
+    if (replacementsCount === 0) {
+      setInputNotice('No se detectaron RUT, nombres etiquetados, fichas, teléfonos ni correos para anonimizar.');
+      setAnonymizedNotice(null);
+      setPreviousTextBeforeAnonymize(null);
+      return;
+    }
+    setPreviousTextBeforeAnonymize(medicalEvolution);
+    setMedicalEvolution(anonymizedText);
+    setInputNotice(null);
+    setAnonymizedNotice(
+      `Datos anonimizados localmente (${formatSensitiveSummary(items)}).`
+    );
+    textareaRef.current?.focus();
+  };
+
+  const handleUndoAnonymize = () => {
+    if (previousTextBeforeAnonymize === null) return;
+    setMedicalEvolution(previousTextBeforeAnonymize);
+    setPreviousTextBeforeAnonymize(null);
+    setAnonymizedNotice(null);
+    textareaRef.current?.focus();
+  };
+
+  const handleCancel = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setState((prev) => ({
+      ...prev,
+      isLoading: false,
+      error: null,
+    }));
+  };
+
   const handleProcess = async () => {
     if (!medicalEvolution.trim()) {
       setInputNotice('Pega la evolución médica o receta para iniciar la revisión.');
@@ -90,12 +146,17 @@ const App: React.FC = () => {
       return;
     }
 
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setInputNotice(null);
     setState({ isLoading: true, error: null, result: null });
     setSelectedIds(new Set());
 
     try {
-      const result = await detectPRMAndInteractions(medicalEvolution);
+      const result = await detectPRMAndInteractions(medicalEvolution, controller.signal);
+      if (abortControllerRef.current !== controller) return;
       // Preseleccionar automáticamente hallazgos de prioridad Alta y Moderada
       const initialSelected = new Set(
         result.hallazgos
@@ -108,11 +169,18 @@ const App: React.FC = () => {
         resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 100);
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return;
+      }
       setState({
         isLoading: false,
         error: err?.message || 'Ocurrió un error al procesar la revisión. Intenta nuevamente.',
         result: null,
       });
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
   };
 
@@ -122,6 +190,8 @@ const App: React.FC = () => {
       if (text) {
         setMedicalEvolution(text);
         setInputNotice(null);
+        setPreviousTextBeforeAnonymize(null);
+        setAnonymizedNotice(null);
         textareaRef.current?.focus();
       }
     } catch {
@@ -131,8 +201,12 @@ const App: React.FC = () => {
   };
 
   const handleClear = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setMedicalEvolution('');
     setInputNotice(null);
+    setPreviousTextBeforeAnonymize(null);
+    setAnonymizedNotice(null);
     setState({ isLoading: false, error: null, result: null });
     setSelectedIds(new Set());
     setShowPreview(false);
@@ -171,9 +245,13 @@ const App: React.FC = () => {
     setSelectedIds(new Set());
   };
 
-  const handleCopySelected = () => {
+  const handleCopySelected = async () => {
     if (!state.result) return;
-    navigator.clipboard.writeText(clinicalNoteText);
+    const ok = await copyTextToClipboard(clinicalNoteText);
+    if (!ok) {
+      setInputNotice('No se pudo copiar automáticamente. Usa "Vista previa" para copiar el texto.');
+      return;
+    }
     setCopiedAll(true);
     setTimeout(() => setCopiedAll(false), 1800);
   };
@@ -294,7 +372,7 @@ const App: React.FC = () => {
           id="evolucion"
           className="bg-white rounded-xl border border-slate-200 overflow-hidden transition-colors focus-within:border-teal-600"
         >
-          <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3">
+          <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3">
             <label
               htmlFor="evolution-input"
               className="font-display font-semibold text-slate-800 text-sm"
@@ -302,14 +380,35 @@ const App: React.FC = () => {
               Evolución médica, diagnósticos y receta vigente
             </label>
 
-            <button
-              type="button"
-              onClick={handlePasteClipboard}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-            >
-              <Clipboard size={13} className="text-teal-700" />
-              <span>Pegar</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {medicalEvolution.trim() && (
+                <button
+                  type="button"
+                  onClick={handleAnonymize}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                    detectedSensitiveItems.length > 0
+                      ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {detectedSensitiveItems.length > 0 ? (
+                    <ShieldAlert size={13} className="text-amber-600" />
+                  ) : (
+                    <ShieldCheck size={13} className="text-teal-700" />
+                  )}
+                  <span>Anonimizar</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handlePasteClipboard}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                <Clipboard size={13} className="text-teal-700" />
+                <span>Pegar</span>
+              </button>
+            </div>
           </div>
 
           <div className="p-5">
@@ -321,11 +420,55 @@ const App: React.FC = () => {
               onChange={(e) => {
                 setMedicalEvolution(e.target.value);
                 if (inputNotice) setInputNotice(null);
+                if (anonymizedNotice) setAnonymizedNotice(null);
+                if (previousTextBeforeAnonymize !== null) setPreviousTextBeforeAnonymize(null);
               }}
               onKeyDown={handleKeyDown}
               placeholder="Pega aquí la evolución clínica, edad, laboratorios (VFG, creatinina, K+, HbA1c, INR) y medicamentos indicados..."
               className="w-full font-sans text-sm text-slate-800 leading-relaxed bg-transparent border-0 focus:outline-none focus:ring-0 resize-y min-h-[168px] placeholder:text-slate-400"
             />
+
+            {detectedSensitiveItems.length > 0 && (
+              <div
+                role="status"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldAlert size={14} className="shrink-0 text-amber-600" />
+                  <span>
+                    Posibles datos identificatorios detectados ({sensitiveSummary}). Puedes anonimizarlos con un clic antes de analizar.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAnonymize}
+                  className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded"
+                >
+                  Anonimizar datos
+                </button>
+              </div>
+            )}
+
+            {anonymizedNotice && detectedSensitiveItems.length === 0 && (
+              <div
+                role="status"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs text-emerald-900"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck size={14} className="shrink-0 text-emerald-600" />
+                  <span>{anonymizedNotice}</span>
+                </div>
+                {previousTextBeforeAnonymize !== null && (
+                  <button
+                    type="button"
+                    onClick={handleUndoAnonymize}
+                    className="font-semibold text-emerald-950 underline underline-offset-2 hover:text-emerald-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded"
+                  >
+                    Deshacer
+                  </button>
+                )}
+              </div>
+            )}
 
             {inputNotice && (
               <p className="mt-2 text-xs font-medium text-amber-700" role="alert">
@@ -344,6 +487,8 @@ const App: React.FC = () => {
                     onClick={() => {
                       setMedicalEvolution(sample.text);
                       setInputNotice(null);
+                      setPreviousTextBeforeAnonymize(null);
+                      setAnonymizedNotice(null);
                       textareaRef.current?.focus();
                     }}
                     className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 font-medium text-xs transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
@@ -353,10 +498,21 @@ const App: React.FC = () => {
                 ))}
               </div>
 
-              <div className="flex items-center gap-3 ml-auto">
-                <span className="text-xs text-slate-400 hidden sm:inline font-mono">
-                  Ctrl+Enter
-                </span>
+              <div className="flex items-center gap-2.5 ml-auto">
+                {state.isLoading ? (
+                  <button
+                    type="button"
+                    onClick={handleCancel}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                  >
+                    <X size={14} />
+                    <span>Cancelar</span>
+                  </button>
+                ) : (
+                  <span className="text-xs text-slate-400 hidden sm:inline font-mono">
+                    Ctrl+Enter
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={handleProcess}
